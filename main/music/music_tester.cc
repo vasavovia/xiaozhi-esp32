@@ -100,33 +100,6 @@ int FindStation(const std::string& name) {
     return -1;
 }
 
-// httpd_query_key_value returns the value still percent-encoded, so «Ретро» arrives as
-// %D0%A0%D0%B5... and never matches the station table without this.
-std::string UrlDecode(const char* value) {
-    std::string out;
-    for (size_t i = 0; value[i] != '\0'; ++i) {
-        char ch = value[i];
-        if (ch == '%' && std::isxdigit(static_cast<unsigned char>(value[i + 1])) &&
-            std::isxdigit(static_cast<unsigned char>(value[i + 2]))) {
-            int byte = 0;
-            for (int k = 1; k <= 2; ++k) {
-                char digit = value[i + k];
-                int nibble = (digit >= '0' && digit <= '9') ? digit - '0'
-                             : (digit >= 'a' && digit <= 'f') ? digit - 'a' + 10
-                                                             : digit - 'A' + 10;
-                byte = byte * 16 + nibble;
-            }
-            out.push_back(static_cast<char>(byte));
-            i += 2;
-        } else if (ch == '+') {
-            out.push_back(' ');
-        } else {
-            out.push_back(ch);
-        }
-    }
-    return out;
-}
-
 }  // namespace
 
 MusicTester& MusicTester::GetInstance() {
@@ -260,9 +233,23 @@ bool MusicTester::StartWave(std::string& error) {
     return true;
 }
 
+bool MusicTester::Toggle(std::string& error) {
+    if (IsPlaying()) {
+        Stop();
+        ESP_LOGI(TAG, "Toggle: stop requested");
+        return true;
+    }
+    return StartWave(error);
+}
+
 void MusicTester::Stop() {
     std::lock_guard<std::mutex> lock(mutex_);
     stop_requested_ = true;
+}
+
+std::string MusicTester::CurrentTitle() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return current_title_;
 }
 
 bool MusicTester::IsPlaying() {
@@ -417,14 +404,22 @@ void MusicTester::PlayWave(YandexMusic& client) {
                 continue;
             }
             ESP_LOGI(TAG, "Wave track: %s", track.title.c_str());
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                current_title_ = track.title;
+            }
             client.SendWaveFeedback("trackStarted", track.id);
             StreamOne(stream_url);
             client.SendWaveFeedback("trackFinished", track.id);
         }
         if (interrupted) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            current_title_.clear();
             return;
         }
     }
+    std::lock_guard<std::mutex> lock(mutex_);
+    current_title_.clear();
 }
 
 void MusicTester::StreamOne(const std::string& url) {
@@ -646,47 +641,29 @@ namespace {
 httpd_handle_t g_token_server = nullptr;
 
 esp_err_t PlayHandler(httpd_req_t* req) {
-    char query[768] = {};
-    char value[512] = {};
     std::string error;
-    bool started = false;
-    bool radio_started = false;
-
-    if (httpd_req_get_url_query_len(req) + 1 <= sizeof(query) &&
-        httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
-        if (httpd_query_key_value(query, "radio", value, sizeof(value)) == ESP_OK) {
-            std::string station = UrlDecode(value);
-            ESP_LOGI(TAG, "Play request for station \"%s\"", station.c_str());
-            started = MusicTester::GetInstance().StartRadio(station, error);
-            radio_started = started;
-        } else if (httpd_query_key_value(query, "url", value, sizeof(value)) == ESP_OK) {
-            started = MusicTester::GetInstance().StartUrl(value, error);
-        }
-    } else {
-        started = MusicTester::GetInstance().StartRadio("", error);
-        radio_started = started;
-    }
+    bool started = MusicTester::GetInstance().StartWave(error);
 
     httpd_resp_set_type(req, "text/plain");
     if (started) {
-        if (radio_started) {
-            std::string name = MusicTester::GetInstance().CurrentStation();
-            httpd_resp_sendstr(req, ("ok: playing " + name).c_str());
-        } else {
-            httpd_resp_sendstr(req, "ok: playing");
-        }
+        httpd_resp_sendstr(req, "ok: playing my wave");
     } else if (!error.empty()) {
         httpd_resp_sendstr(req, ("error: " + error).c_str());
     } else {
-        httpd_resp_sendstr(req, "usage: /play?radio=NAME | /play?url=URL | /radio?next=1 | /status | /vol?value=NN");
+        httpd_resp_sendstr(req, "usage: /play (Моя волна) | /toggle | /status | /vol?value=NN");
     }
     return ESP_OK;
 }
 
-esp_err_t RadioHandler(httpd_req_t* req) {
-    MusicTester::GetInstance().NextStation();
+esp_err_t ToggleHandler(httpd_req_t* req) {
+    std::string error;
+    bool ok = MusicTester::GetInstance().Toggle(error);
     httpd_resp_set_type(req, "text/plain");
-    httpd_resp_sendstr(req, "ok: next station");
+    if (!ok) {
+        httpd_resp_sendstr(req, ("error: " + error).c_str());
+    } else {
+        httpd_resp_sendstr(req, MusicTester::GetInstance().Status().c_str());
+    }
     return ESP_OK;
 }
 
@@ -741,11 +718,11 @@ void StartTokenHttpd() {
     play.handler = PlayHandler;
     httpd_register_uri_handler(g_token_server, &play);
 
-    httpd_uri_t radio = {};
-    radio.uri = "/radio";
-    radio.method = HTTP_GET;
-    radio.handler = RadioHandler;
-    httpd_register_uri_handler(g_token_server, &radio);
+    httpd_uri_t toggle = {};
+    toggle.uri = "/toggle";
+    toggle.method = HTTP_GET;
+    toggle.handler = ToggleHandler;
+    httpd_register_uri_handler(g_token_server, &toggle);
 
     httpd_uri_t status = {};
     status.uri = "/status";
@@ -759,7 +736,7 @@ void StartTokenHttpd() {
     volume.handler = VolumeHandler;
     httpd_register_uri_handler(g_token_server, &volume);
 
-    ESP_LOGI(TAG, "Music HTTP control on port 8080: /play?radio=NAME, /radio?next=1, /play?url=URL, /status, /vol?value=NN");
+    ESP_LOGI(TAG, "Music HTTP control on port 8080: /play, /toggle, /status, /vol?value=NN");
 }
 
 // lwIP must be up before httpd_start(), so wait for the station to get an address.
@@ -795,39 +772,27 @@ void InitializeMusicTester() {
     auto& server = McpServer::GetInstance();
 
     server.AddTool(
-        "self.music.play_radio",
-        "Play internet radio on the device speaker. Pass the station name the user asked for "
-        "(«Европа Плюс», «Ретро FM», «Дорожное», «Наше радио», «SomaFM Groove Salad», "
-        "«SomaFM Deep Space One»), or an empty string to start with the first one. "
-        "Stops any previous playback. An unknown name is rejected with an error.",
-        PropertyList({Property("station", kPropertyTypeString, std::string(""))}),
-        [](const PropertyList& properties) -> ToolResult {
-            std::string station = properties["station"].value<std::string>();
+        "self.music.play_wave",
+        "Start the user's personal Yandex Music radio «Моя волна» on the device speaker. "
+        "Use it for «включи мою волну», «включи музыку», «включи радио», «поставь что-нибудь». "
+        "It stops any previous playback first, and the wave then plays track after track by itself.",
+        PropertyList(), [](const PropertyList&) -> ToolResult {
             std::string error;
-            if (!MusicTester::GetInstance().StartRadio(station, error)) {
+            if (!MusicTester::GetInstance().StartWave(error)) {
                 return std::unexpected(error);
             }
-            return "playing " + MusicTester::GetInstance().CurrentStation();
+            return std::string("playing my wave");
         });
 
-    server.AddTool("self.music.next_station", "Switch internet radio to the next station.",
+    server.AddTool("self.music.toggle", "Start or stop the music: stops it if the wave is playing, "
+                                       "otherwise starts «Моя волна».",
                    PropertyList(), [](const PropertyList&) -> ToolResult {
-                       MusicTester::GetInstance().NextStation();
-                       return std::string("switching");
+                       std::string error;
+                       if (!MusicTester::GetInstance().Toggle(error)) {
+                           return std::unexpected(error);
+                       }
+                       return MusicTester::GetInstance().Status();
                    });
-
-    server.AddTool(
-        "self.music.play_url",
-        "Play a direct audio URL (MP3 over HTTP/HTTPS) on the device speaker.",
-        PropertyList({Property("url", kPropertyTypeString)}),
-        [](const PropertyList& properties) -> ToolResult {
-            std::string url = properties["url"].value<std::string>();
-            std::string error;
-            if (!MusicTester::GetInstance().StartUrl(url, error)) {
-                return std::unexpected(error);
-            }
-            return std::string("playing");
-        });
 
     server.AddTool("self.music.stop", "Stop music playback on the device.",
                    PropertyList(), [](const PropertyList&) -> ToolResult {
@@ -835,9 +800,15 @@ void InitializeMusicTester() {
                        return std::string("stopped");
                    });
 
-    server.AddTool("self.music.status", "Report whether the device is playing music.",
+    server.AddTool("self.music.status",
+                   "Report whether the device is playing music and what track is on the air.",
                    PropertyList(), [](const PropertyList&) -> ToolResult {
-                       return MusicTester::GetInstance().Status();
+                       std::string status = MusicTester::GetInstance().Status();
+                       std::string title = MusicTester::GetInstance().CurrentTitle();
+                       if (!title.empty()) {
+                           status += ": " + title;
+                       }
+                       return status;
                    });
 
     ESP_LOGI(TAG, "Music tools registered");

@@ -10,7 +10,7 @@
 class YandexMusic;
 
 // Playback path: HTTP(S) -> MP3 -> PCM -> Opus -> AudioService.
-// Main entry point is internet radio; a direct URL and the Yandex helpers are still compiled.
+// The device plays Yandex «Моя волна»; a direct URL and the radio helpers are still compiled.
 class MusicTester {
 public:
     static MusicTester& GetInstance();
@@ -21,9 +21,13 @@ public:
     std::string CurrentStation();
     bool StartPlaylist(const std::string& playlist, std::string& error);
     bool StartWave(std::string& error);
+    // One button press: stop if something is playing, otherwise start «Моя волна».
+    bool Toggle(std::string& error);
     void Stop();
     bool IsPlaying();
     std::string Status();
+    // Title of the wave track that is on the air right now, empty when none is known yet.
+    std::string CurrentTitle();
 
 private:
     MusicTester() = default;
@@ -45,6 +49,7 @@ private:
     int radio_index_ = 0;
     std::string url_;
     std::string playlist_;
+    std::string current_title_;
 };
 
 void InitializeMusicTester();

@@ -19,6 +19,7 @@
 #include "device_state.h"
 #include "display/lvgl_display/lvgl_theme.h"
 #include "face/face_portrait.h"
+#include "face/spectrum.h"
 #include "face/weather.h"
 #include "music/music_tester.h"
 
@@ -83,7 +84,7 @@ struct Ui {
     lv_obj_t* station_text = nullptr;
     lv_obj_t* header_text = nullptr;
     lv_obj_t* city_text = nullptr;
-    lv_obj_t* bar[3] = {};
+    lv_obj_t* spectrum[10] = {};
 
     lv_obj_t* wind_text = nullptr;
     lv_obj_t* wind_label = nullptr;
@@ -236,13 +237,11 @@ void BuildPortrait(lv_obj_t* root) {
 }
 
 // ---------------------------------------------------------------- media card
-void BuildChevrons(lv_obj_t* parent, int x, uint32_t color, bool left) {
-    static const lv_point_precise_t kLeft[] = {{6, 0}, {0, 6}, {6, 12}};
-    static const lv_point_precise_t kRight[] = {{0, 0}, {6, 6}, {0, 12}};
-    const lv_point_precise_t* shape = left ? kLeft : kRight;
-    Poly(parent, x, 58, shape, 3, color, 2);
-    Poly(parent, x + 7, 58, shape, 3, color, 2);
-}
+constexpr int kSpectrumBars = 10;
+constexpr int kSpectrumBarW = 8;
+constexpr int kSpectrumGap = 2;
+constexpr int kSpectrumBase = 73;
+constexpr int kSpectrumMax = 17;
 
 void BuildMedia(lv_obj_t* root) {
     lv_obj_t* card = Panel(root, kRightX, kMediaY, kRightW, kMediaH, kCardBg, 8, kCardLine, 1);
@@ -254,20 +253,22 @@ void BuildMedia(lv_obj_t* root) {
 
     g_ui.station_text = lv_label_create(card);
     lv_obj_set_style_text_font(g_ui.station_text, g_ui.font, 0);
-    lv_obj_set_style_text_color(g_ui.station_text, lv_color_hex(kWhite), 0);
+    lv_obj_set_style_text_color(g_ui.station_text, lv_color_hex(kDim), 0);
     lv_obj_set_style_text_align(g_ui.station_text, LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_long_mode(g_ui.station_text, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(g_ui.station_text, 8, 28);
+    lv_obj_set_pos(g_ui.station_text, 8, 26);
     lv_obj_set_width(g_ui.station_text, kRightW - 16);
-    g_ui.last_station = MusicTester::GetInstance().CurrentStation();
     lv_label_set_text(g_ui.station_text,
-                      g_ui.last_station.empty() ? "-" : g_ui.last_station.c_str());
+                      "\xd0\x9d\xd0\xb5 \xd0\xb8\xd0\xb3\xd1\x80\xd0\xb0\xd0\xb5\xd1\x82");
+    g_ui.last_station.clear();
 
-    BuildChevrons(card, 10, kDim, true);
-    BuildChevrons(card, kRightW - 27, kDim, false);
-
-    for (int i = 0; i < 3; ++i) {
-        g_ui.bar[i] = Rect(card, 70 + i * 8, 64, 4, 8, kCyan, 1);
+    // ten-band spectrum of what the speaker is playing right now
+    int total = kSpectrumBars * kSpectrumBarW + (kSpectrumBars - 1) * kSpectrumGap;
+    int left = (kRightW - total) / 2;
+    for (int i = 0; i < kSpectrumBars; ++i) {
+        g_ui.spectrum[i] =
+            Rect(card, left + i * (kSpectrumBarW + kSpectrumGap), kSpectrumBase - 2, kSpectrumBarW,
+                 2, kCyan, 1);
     }
 }
 
@@ -699,41 +700,36 @@ void UpdateWeather() {
 
 void UpdateMedia() {
     std::string status = MusicTester::GetInstance().Status();
-    bool playing = status.rfind("playing radio", 0) == 0;
+    bool playing = status != "idle";
+
+    // the card names the track that is on the air; «Моя волна» stands in until a title arrives
+    std::string line;
+    if (playing) {
+        line = MusicTester::GetInstance().CurrentTitle();
+        if (line.empty()) {
+            line = "\xd0\x9c\xd0\xbe\xd1\x8f \xd0\xb2\xd0\xbe\xd0\xbb\xd0\xbd\xd0\xb0";
+        }
+    } else {
+        line = "\xd0\x9d\xd0\xb5 \xd0\xb8\xd0\xb3\xd1\x80\xd0\xb0\xd0\xb5\xd1\x82";
+    }
 
     if (playing != g_ui.last_playing) {
         g_ui.last_playing = playing;
         g_ui.last_station.clear();  // force the label below to be rewritten
-        for (int i = 0; i < 3; ++i) {
-            if (playing) {
-                Show(g_ui.bar[i]);
-            } else {
-                lv_obj_add_flag(g_ui.bar[i], LV_OBJ_FLAG_HIDDEN);
-                lv_obj_set_height(g_ui.bar[i], 8);
-                lv_obj_set_y(g_ui.bar[i], 64);
-            }
-        }
+    }
+    if (line != g_ui.last_station) {
+        g_ui.last_station = line;
+        lv_label_set_text(g_ui.station_text, line.c_str());
+        lv_obj_set_style_text_color(g_ui.station_text, lv_color_hex(playing ? kWhite : kDim), 0);
     }
 
-    // idle shows «Не играет» instead of naming a station that is not on the air
-    std::string station = playing ? MusicTester::GetInstance().CurrentStation() : std::string();
-    if (station != g_ui.last_station) {
-        g_ui.last_station = station;
-        lv_label_set_text(g_ui.station_text,
-                          playing ? station.c_str() : "\xd0\x9d\xd0\xb5 \xd0\xb8\xd0\xb3\xd1\x80\xd0\xb0\xd0\xb5\xd1\x82");
-        lv_obj_set_style_text_color(g_ui.station_text,
-                                    lv_color_hex(playing ? kWhite : kDim), 0);
-    }
-
-    if (playing) {
-        // the three bars dance so the card shows that the stream is alive
-        static const int kHeights[3][3] = {{6, 14, 10}, {12, 6, 16}, {16, 10, 6}};
-        int step = (g_ui.tick / 3) % 3;
-        for (int i = 0; i < 3; ++i) {
-            int h = kHeights[i][step];
-            lv_obj_set_height(g_ui.bar[i], h);
-            lv_obj_set_y(g_ui.bar[i], 56 + (16 - h));
-        }
+    // ten bars follow the speaker, and fall flat on their own when the sound stops
+    float bands[kSpectrumBars] = {};
+    SpectrumGet(bands, kSpectrumBars);
+    for (int i = 0; i < kSpectrumBars; ++i) {
+        int h = 2 + static_cast<int>(bands[i] * (kSpectrumMax - 2));
+        lv_obj_set_height(g_ui.spectrum[i], h);
+        lv_obj_set_y(g_ui.spectrum[i], kSpectrumBase - h);
     }
 }
 
@@ -788,6 +784,7 @@ void Tick(lv_timer_t*) {
 
 void InitializeDashboard() {
     StartClock();
-    lv_timer_create(Tick, 250, nullptr);
+    // 10 Hz keeps the spectrum alive; the other panels only change on new data
+    lv_timer_create(Tick, 100, nullptr);
     ESP_LOGI(TAG, "dashboard timer started");
 }

@@ -155,12 +155,21 @@ private:
     }
 
     void InitializeButtons() {
+        // One press switches the music on and off; talking to the assistant moved to a double
+        // press, because «Алекса» is how the device is normally woken.
         boot_button_.OnClick([this]() {
             auto &app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
+                return;
             }
-            app.ToggleChatState();
+            std::string error;
+            if (!MusicTester::GetInstance().Toggle(error)) {
+                ESP_LOGW(TAG, "Music toggle failed: %s", error.c_str());
+            }
+        });
+        boot_button_.OnDoubleClick([this]() {
+            Application::GetInstance().ToggleChatState();
         });
     }
 
