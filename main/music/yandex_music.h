@@ -35,10 +35,11 @@ private:
     bool EnsureUid(std::string& error);
     bool Get(const std::string& url, std::string& body, std::string& error);
     bool PostJson(const std::string& url, const std::string& body, std::string& response,
-                  std::string& error);
+                  std::string& error, int timeout_ms = 20000);
 
     long uid_ = 0;
     std::string wave_batch_id_;
+    int feedback_failures_ = 0;
 };
 
 #endif  // YANDEX_MUSIC_H

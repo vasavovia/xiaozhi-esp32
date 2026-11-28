@@ -1,6 +1,7 @@
 #ifndef MUSIC_TESTER_H
 #define MUSIC_TESTER_H
 
+#include <cstdint>
 #include <mutex>
 #include <string>
 
@@ -37,6 +38,9 @@ private:
     void PlayWave(YandexMusic& client);
     void StreamOne(const std::string& url);
     bool StopRequested();
+    // Waits for a stopping worker to finish, so a press or a spoken request that arrives while
+    // the previous stop is still winding down starts the wave instead of being swallowed.
+    bool WaitForWorkerExit(int timeout_ms);
 
     std::mutex mutex_;
     TaskHandle_t task_handle_ = nullptr;
@@ -50,6 +54,7 @@ private:
     std::string url_;
     std::string playlist_;
     std::string current_title_;
+    int64_t last_toggle_us_ = 0;
 };
 
 void InitializeMusicTester();

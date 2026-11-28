@@ -19,7 +19,6 @@
 #include "device_state.h"
 #include "display/lvgl_display/lvgl_theme.h"
 #include "face/face_portrait.h"
-#include "face/spectrum.h"
 #include "face/weather.h"
 #include "music/music_tester.h"
 
@@ -84,7 +83,6 @@ struct Ui {
     lv_obj_t* station_text = nullptr;
     lv_obj_t* header_text = nullptr;
     lv_obj_t* city_text = nullptr;
-    lv_obj_t* spectrum[10] = {};
 
     lv_obj_t* wind_text = nullptr;
     lv_obj_t* wind_label = nullptr;
@@ -237,12 +235,6 @@ void BuildPortrait(lv_obj_t* root) {
 }
 
 // ---------------------------------------------------------------- media card
-constexpr int kSpectrumBars = 10;
-constexpr int kSpectrumBarW = 8;
-constexpr int kSpectrumGap = 2;
-constexpr int kSpectrumBase = 73;
-constexpr int kSpectrumMax = 17;
-
 void BuildMedia(lv_obj_t* root) {
     lv_obj_t* card = Panel(root, kRightX, kMediaY, kRightW, kMediaH, kCardBg, 8, kCardLine, 1);
 
@@ -256,20 +248,11 @@ void BuildMedia(lv_obj_t* root) {
     lv_obj_set_style_text_color(g_ui.station_text, lv_color_hex(kDim), 0);
     lv_obj_set_style_text_align(g_ui.station_text, LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_long_mode(g_ui.station_text, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(g_ui.station_text, 8, 26);
+    lv_obj_set_pos(g_ui.station_text, 8, 32);
     lv_obj_set_width(g_ui.station_text, kRightW - 16);
     lv_label_set_text(g_ui.station_text,
                       "\xd0\x9d\xd0\xb5 \xd0\xb8\xd0\xb3\xd1\x80\xd0\xb0\xd0\xb5\xd1\x82");
     g_ui.last_station.clear();
-
-    // ten-band spectrum of what the speaker is playing right now
-    int total = kSpectrumBars * kSpectrumBarW + (kSpectrumBars - 1) * kSpectrumGap;
-    int left = (kRightW - total) / 2;
-    for (int i = 0; i < kSpectrumBars; ++i) {
-        g_ui.spectrum[i] =
-            Rect(card, left + i * (kSpectrumBarW + kSpectrumGap), kSpectrumBase - 2, kSpectrumBarW,
-                 2, kCyan, 1);
-    }
 }
 
 // ---------------------------------------------------------------- wind card
@@ -722,15 +705,6 @@ void UpdateMedia() {
         lv_label_set_text(g_ui.station_text, line.c_str());
         lv_obj_set_style_text_color(g_ui.station_text, lv_color_hex(playing ? kWhite : kDim), 0);
     }
-
-    // ten bars follow the speaker, and fall flat on their own when the sound stops
-    float bands[kSpectrumBars] = {};
-    SpectrumGet(bands, kSpectrumBars);
-    for (int i = 0; i < kSpectrumBars; ++i) {
-        int h = 2 + static_cast<int>(bands[i] * (kSpectrumMax - 2));
-        lv_obj_set_height(g_ui.spectrum[i], h);
-        lv_obj_set_y(g_ui.spectrum[i], kSpectrumBase - h);
-    }
 }
 
 void Tick(lv_timer_t*) {
@@ -784,7 +758,7 @@ void Tick(lv_timer_t*) {
 
 void InitializeDashboard() {
     StartClock();
-    // 10 Hz keeps the spectrum alive; the other panels only change on new data
-    lv_timer_create(Tick, 100, nullptr);
+    // 250 ms is plenty: the panels only change when new data arrives
+    lv_timer_create(Tick, 250, nullptr);
     ESP_LOGI(TAG, "dashboard timer started");
 }

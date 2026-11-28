@@ -10,6 +10,7 @@
 #include <esp_http_server.h>
 #include <esp_log.h>
 #include <esp_netif.h>
+#include <esp_timer.h>
 #include "esp_audio_dec.h"
 #include "esp_audio_dec_default.h"
 #include "esp_audio_enc.h"
@@ -213,12 +214,26 @@ bool MusicTester::StartPlaylist(const std::string& playlist, std::string& error)
 }
 
 bool MusicTester::StartWave(std::string& error) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (task_handle_ != nullptr) {
-        stop_requested_ = true;
-        error = "already playing, stop requested";
-        return false;
+    if (IsPlaying()) {
+        bool stopping = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping = stop_requested_;
+            if (!stopping) {
+                stop_requested_ = true;
+            }
+        }
+        if (!stopping) {
+            error = "already playing, stop requested";
+            return false;
+        }
+        // the previous stop is still winding down: let it finish, then start
+        if (!WaitForWorkerExit(5000)) {
+            error = "still stopping, try again";
+            return false;
+        }
     }
+    std::lock_guard<std::mutex> lock(mutex_);
     playlist_.clear();
     url_.clear();
     playlist_mode_ = false;
@@ -234,12 +249,48 @@ bool MusicTester::StartWave(std::string& error) {
 }
 
 bool MusicTester::Toggle(std::string& error) {
-    if (IsPlaying()) {
-        Stop();
-        ESP_LOGI(TAG, "Toggle: stop requested");
+    int64_t now = esp_timer_get_time();
+    // a bouncing contact must not start and stop the wave inside one press
+    if (now - last_toggle_us_ < 700000) {
+        ESP_LOGI(TAG, "Toggle ignored (debounce)");
         return true;
     }
+    last_toggle_us_ = now;
+
+    if (IsPlaying()) {
+        bool stopping = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping = stop_requested_;
+            if (!stopping) {
+                stop_requested_ = true;
+                ESP_LOGI(TAG, "Toggle: stop requested");
+            }
+        }
+        if (!stopping) {
+            return true;
+        }
+        // already stopping, so this press means "start again"
+        if (!WaitForWorkerExit(5000)) {
+            error = "still stopping, try again";
+            return false;
+        }
+    }
     return StartWave(error);
+}
+
+bool MusicTester::WaitForWorkerExit(int timeout_ms) {
+    for (int waited = 0; waited < timeout_ms; waited += 100) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (task_handle_ == nullptr) {
+                return true;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return task_handle_ == nullptr;
 }
 
 void MusicTester::Stop() {

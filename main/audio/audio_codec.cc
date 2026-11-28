@@ -6,8 +6,6 @@
 #include <cstring>
 #include <driver/i2s_common.h>
 
-#include "face/spectrum.h"
-
 #define TAG "AudioCodec"
 
 AudioCodec::AudioCodec() {
@@ -17,9 +15,6 @@ AudioCodec::~AudioCodec() {
 }
 
 void AudioCodec::OutputData(std::vector<int16_t>& data) {
-    // every decoded frame passes here on its way to the speaker, which makes this the one place
-    // where the dashboard's spectrum sees exactly what is being heard
-    SpectrumPush(data.data(), data.size(), output_sample_rate_);
     Write(data.data(), data.size());
 }
 

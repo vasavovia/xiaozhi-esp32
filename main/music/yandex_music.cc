@@ -230,13 +230,13 @@ bool YandexMusic::Get(const std::string& url, std::string& body, std::string& er
 }
 
 bool YandexMusic::PostJson(const std::string& url, const std::string& body,
-                           std::string& response, std::string& error) {
+                           std::string& response, std::string& error, int timeout_ms) {
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(3);
     if (!http) {
         error = "no http client";
         return false;
     }
-    http->SetTimeout(20000);
+    http->SetTimeout(timeout_ms);
     http->SetHeader("Authorization", "OAuth " + GetToken());
     http->SetHeader("Accept", "application/json");
     http->SetHeader("Content-Type", "application/json");
@@ -337,6 +337,12 @@ bool YandexMusic::FetchWaveBatch(std::vector<YmTrack>& tracks, std::string& erro
 }
 
 void YandexMusic::SendWaveFeedback(const std::string& type, const std::string& track_id) {
+    if (feedback_failures_ >= 3) {
+        // The rotor keeps dropping this connection; paying seconds per track for it would only
+        // delay the music, and the batches already carry the batch id that prevents repeats.
+        return;
+    }
+
     char stamp[32] = {};
     std::time_t now = std::time(nullptr);
     std::tm utc = {};
@@ -357,9 +363,14 @@ void YandexMusic::SendWaveFeedback(const std::string& type, const std::string& t
 
     std::string response;
     std::string error;
+    // a short timeout: this call sits between two tracks, so a stalled one is heard as a gap
     if (!PostJson(std::string(kApiBase) + "/rotor/station/user:onyourwave/feedback", body, response,
-                  error)) {
-        ESP_LOGW(TAG, "wave feedback %s failed: %s", type.c_str(), error.c_str());
+                  error, 2500)) {
+        ++feedback_failures_;
+        ESP_LOGW(TAG, "wave feedback %s failed (%d in a row): %s", type.c_str(), feedback_failures_,
+                 error.c_str());
+    } else {
+        feedback_failures_ = 0;
     }
 }
 
