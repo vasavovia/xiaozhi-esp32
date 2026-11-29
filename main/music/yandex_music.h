@@ -22,7 +22,9 @@ public:
     // Playlist name as spoken by the user: "мне нравится"/"likes"/"моя музыка",
     // or a substring of a playlist title, or "" for the likes playlist.
     bool ResolvePlaylist(const std::string& name, std::vector<YmTrack>& tracks, std::string& error);
-    bool ResolveTrackUrl(const std::string& track_id, std::string& url, std::string& error);
+    // codec comes back as "mp3" or "aac" so the player can pick the right decoder.
+    bool ResolveTrackUrl(const std::string& track_id, std::string& url, std::string& codec,
+                         std::string& error);
 
     // «Моя волна»: each call returns the next batch and advances the stored batch id.
     bool FetchWaveBatch(std::vector<YmTrack>& tracks, std::string& error);

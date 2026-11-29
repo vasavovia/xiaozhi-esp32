@@ -388,18 +388,19 @@ void MusicTester::WorkerTask() {
                     break;
                 }
                 std::string stream_url;
-                if (!client.ResolveTrackUrl(track.id, stream_url, error)) {
+                std::string stream_codec;
+                if (!client.ResolveTrackUrl(track.id, stream_url, stream_codec, error)) {
                     ESP_LOGW(TAG, "Skip %s: %s", track.title.c_str(), error.c_str());
                     continue;
                 }
                 ESP_LOGI(TAG, "Track: %s", track.title.c_str());
-                StreamOne(stream_url);
+                StreamOne(stream_url, stream_codec);
             }
         } else {
             ESP_LOGE(TAG, "Playlist resolve failed: %s", error.c_str());
         }
     } else {
-        StreamOne(url);
+        StreamOne(url, "mp3");
     }
 
     {
@@ -426,7 +427,7 @@ void MusicTester::PlayRadio() {
             skip_requested_ = false;
         }
         ESP_LOGI(TAG, "Radio: %s", station_name.c_str());
-        StreamOne(station_url);
+        StreamOne(station_url, "mp3");
         if (StopRequested() || AssistantBusy()) {
             return;
         }
@@ -482,13 +483,14 @@ void MusicTester::PlayShuffledLikes(YandexMusic& client) {
             }
 
             std::string stream_url;
-            if (!client.ResolveTrackUrl(id, stream_url, error)) {
+            std::string stream_codec;
+            if (!client.ResolveTrackUrl(id, stream_url, stream_codec, error)) {
                 ESP_LOGW(TAG, "Skip %s: %s", id.c_str(), error.c_str());
                 continue;
             }
             ESP_LOGI(TAG, "Liked track: %s", title.empty() ? id.c_str() : title.c_str());
             last_played = id;
-            StreamOne(stream_url);
+            StreamOne(stream_url, stream_codec);
         }
         if (interrupted) {
             break;
@@ -499,7 +501,7 @@ void MusicTester::PlayShuffledLikes(YandexMusic& client) {
     current_title_.clear();
 }
 
-void MusicTester::StreamOne(const std::string& url) {
+void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     ESP_LOGI(TAG, "Open %s", url.c_str());
 
     // streaming needs the radio awake; with modem sleep the board pulled ~20 KB/s where
@@ -538,10 +540,10 @@ void MusicTester::StreamOne(const std::string& url) {
     ESP_LOGI(TAG, "Streaming, status %d", *status);
 
     esp_audio_dec_cfg_t dec_cfg = {};
-    dec_cfg.type = ESP_AUDIO_TYPE_MP3;
+    dec_cfg.type = codec == "aac" ? ESP_AUDIO_TYPE_AAC : ESP_AUDIO_TYPE_MP3;
     esp_audio_dec_handle_t decoder = nullptr;
     if (esp_audio_dec_open(&dec_cfg, &decoder) != ESP_AUDIO_ERR_OK || decoder == nullptr) {
-        ESP_LOGE(TAG, "MP3 decoder open failed");
+        ESP_LOGE(TAG, "%s decoder open failed", codec.c_str());
         http->Close();
         return;
     }

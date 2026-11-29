@@ -597,7 +597,7 @@ bool YandexMusic::FetchTrackInfo(const std::string& track_id, std::string& title
 }
 
 bool YandexMusic::ResolveTrackUrl(const std::string& track_id, std::string& url,
-                                  std::string& error) {
+                                  std::string& codec, std::string& error) {
     std::string body;
     if (!Get(std::string(kApiBase) + "/tracks/" + track_id + "/download-info", body, error)) {
         return false;
@@ -610,11 +610,12 @@ bool YandexMusic::ResolveTrackUrl(const std::string& track_id, std::string& url,
     }
 
     std::string info_url;
-    std::string codec = "mp3";
+    codec.clear();
     int best_bitrate = -1;
-    // 320 kbps makes the S3 drop the odd MP3 frame; 192 is indistinguishable on this speaker
-    constexpr int kTargetBitrate = 192;
-    int best_diff = 100000;
+    int best_rank = 100000;
+    // The link to Yandex here runs at about 20 KB/s, while 192 kbps needs 24, so the mp3
+    // variant starves. AAC 64 needs only 8 KB/s and is decoded on the board as well, so it wins
+    // whenever the track has it; mp3 stays the fallback, preferring 192 over 320.
     const cJSON* variants = cJSON_GetObjectItem(root, "result");
     if (cJSON_IsArray(variants)) {
         const cJSON* item = nullptr;
@@ -622,16 +623,24 @@ bool YandexMusic::ResolveTrackUrl(const std::string& track_id, std::string& url,
             std::string item_codec = GetStringField(item, "codec");
             const cJSON* bitrate = cJSON_GetObjectItem(item, "bitrateInKbps");
             std::string item_url = GetStringField(item, "downloadInfoUrl");
-            if (item_url.empty() || item_codec != "mp3") {
+            if (item_url.empty()) {
                 continue;
             }
             int value = cJSON_IsNumber(bitrate) ? bitrate->valueint : 0;
-            int diff = value > kTargetBitrate ? value - kTargetBitrate : kTargetBitrate - value;
-            if (best_bitrate < 0 || diff < best_diff) {
+            int rank = 100000;
+            if (item_codec == "aac") {
+                rank = 0;  // lowest bandwidth, and the decoder is already in the firmware
+            } else if (item_codec == "mp3") {
+                int diff = value > 192 ? value - 192 : 192 - value;
+                rank = 1000 + diff;
+            } else {
+                continue;
+            }
+            if (rank < best_rank) {
                 info_url = item_url;
                 codec = item_codec;
                 best_bitrate = value;
-                best_diff = diff;
+                best_rank = rank;
             }
         }
     }

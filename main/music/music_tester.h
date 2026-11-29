@@ -36,7 +36,7 @@ private:
     void WorkerTask();
     void PlayRadio();
     void PlayShuffledLikes(YandexMusic& client);
-    void StreamOne(const std::string& url);
+    void StreamOne(const std::string& url, const std::string& codec);
     bool StopRequested();
     // Waits for a stopping worker to finish, so a press or a spoken request that arrives while
     // the previous stop is still winding down starts the wave instead of being swallowed.
