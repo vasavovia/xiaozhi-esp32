@@ -39,7 +39,6 @@ constexpr uint32_t kWhite = 0xf2fbfc;
 constexpr uint32_t kGreen = 0x63d69b;
 constexpr uint32_t kWarm = 0xffb066;
 constexpr uint32_t kBlue = 0x4fa3ff;
-constexpr uint32_t kAccent = 0x123b40;
 
 // ---------------------------------------------------------------- geometry
 // Screen is 320x240: top bar 0..26, content 28..208, bottom strip 210..240.
@@ -106,6 +105,7 @@ struct Ui {
     int last_state = -1;
     std::string last_clock;
     std::string last_station;
+    bool title_known = false;
     bool last_playing = false;
     int tick = 0;
     bool built = false;
@@ -311,63 +311,95 @@ void BuildWeather(lv_obj_t* root) {
 }
 
 // ---------------------------------------------------------------- bottom strip
+// Seven status lamps rather than buttons: the panel has no touch, so each icon simply lights up
+// while its condition is true and stays dim otherwise.
+constexpr uint32_t kIconOff = 0x24505a;
+constexpr int kIconLamps = 7;
+
+lv_obj_t* g_icon_parts[kIconLamps][8];
+int g_icon_part_count[kIconLamps];
+int g_icon_state[kIconLamps];  // -1 means "not set yet"
+
+void IconPart(int index, lv_obj_t* object) {
+    if (object == nullptr) {
+        return;
+    }
+    if (g_icon_part_count[index] < 8) {
+        g_icon_parts[index][g_icon_part_count[index]++] = object;
+    }
+}
+
+void SetIconActive(int index, bool active) {
+    if (index < 0 || index >= kIconLamps) {
+        return;
+    }
+    int wanted = active ? 1 : 0;
+    if (g_icon_state[index] == wanted) {
+        return;
+    }
+    g_icon_state[index] = wanted;
+    uint32_t color = active ? kCyan : kIconOff;
+    for (int i = 0; i < g_icon_part_count[index]; ++i) {
+        lv_obj_t* object = g_icon_parts[index][i];
+        lv_obj_set_style_line_color(object, lv_color_hex(color), 0);
+        lv_obj_set_style_bg_color(object, lv_color_hex(color), 0);
+        lv_obj_set_style_border_color(object, lv_color_hex(color), 0);
+    }
+}
+
 void BuildNavIcon(lv_obj_t* root, int center, int index) {
     const int x = center - 8;
     const int y = 217;
 
-    if (index == 0) {
-        Panel(root, center - 13, 212, 26, 24, kAccent, 12, 0, 0);
-    }
-
     switch (index) {
-        case 0: {  // home
+        case 0: {  // assistant at rest
             static const lv_point_precise_t kRoof[] = {{2, 8}, {8, 2}, {14, 8}};
             static const lv_point_precise_t kBody[] = {{4, 8}, {4, 14}, {12, 14}, {12, 8}};
-            Poly(root, x, y, kRoof, 3, kCyan, 2);
-            Poly(root, x, y, kBody, 4, kCyan, 2);
+            IconPart(index, Poly(root, x, y, kRoof, 3, kCyan, 2));
+            IconPart(index, Poly(root, x, y, kBody, 4, kCyan, 2));
             break;
         }
-        case 1: {  // radio
+        case 1: {  // music playing
             static const lv_point_precise_t kCase[] = {{2, 13}, {2, 6}, {14, 6}, {14, 13}, {2, 13}};
             static const lv_point_precise_t kAntenna[] = {{10, 6}, {15, 1}};
-            Poly(root, x, y, kCase, 5, kCyan, 2);
-            Poly(root, x, y, kAntenna, 2, kCyan, 1);
-            Ring(root, x + 4, y + 8, 4, kDim, 1);
-            Rect(root, x + 10, y + 9, 2, 2, kDim, 1);
+            IconPart(index, Poly(root, x, y, kCase, 5, kCyan, 2));
+            IconPart(index, Poly(root, x, y, kAntenna, 2, kCyan, 1));
+            IconPart(index, Ring(root, x + 4, y + 8, 4, kDim, 1));
+            IconPart(index, Rect(root, x + 10, y + 9, 2, 2, kDim, 1));
             break;
         }
-        case 2: {  // music note
+        case 2: {  // track title known
             static const lv_point_precise_t kStem[] = {{6, 12}, {6, 3}, {13, 1}};
-            Poly(root, x, y, kStem, 3, kCyan, 2);
-            Rect(root, x + 2, y + 11, 5, 4, kCyan, 2);
+            IconPart(index, Poly(root, x, y, kStem, 3, kCyan, 2));
+            IconPart(index, Rect(root, x + 2, y + 11, 5, 4, kCyan, 2));
             break;
         }
-        case 3: {  // library
+        case 3: {  // network up
             static const lv_point_precise_t kFrame[] = {{2, 4}, {14, 4}, {14, 14}, {2, 14}, {2, 4}};
             static const lv_point_precise_t kPlay[] = {{6, 7}, {6, 12}, {10, 9}, {6, 7}};
-            Poly(root, x, y, kFrame, 5, kCyan, 1);
-            Poly(root, x, y, kPlay, 4, kCyan, 1);
+            IconPart(index, Poly(root, x, y, kFrame, 5, kCyan, 1));
+            IconPart(index, Poly(root, x, y, kPlay, 4, kCyan, 1));
             break;
         }
-        case 4: {  // cloud
-            Rect(root, x + 2, y + 8, 11, 5, kCyan, 3);
-            Rect(root, x + 6, y + 4, 7, 7, kCyan, 4);
+        case 4: {  // weather data
+            IconPart(index, Rect(root, x + 2, y + 8, 11, 5, kCyan, 3));
+            IconPart(index, Rect(root, x + 6, y + 4, 7, 7, kCyan, 4));
             break;
         }
-        case 5: {  // camera
-            static const lv_point_precise_t kBody[] = {{2, 8}, {14, 8}, {14, 14}, {2, 14}, {2, 8}};
-            static const lv_point_precise_t kHump[] = {{6, 8}, {7, 5}, {9, 5}, {10, 8}};
-            Poly(root, x, y, kBody, 5, kCyan, 1);
-            Poly(root, x, y, kHump, 4, kCyan, 1);
-            Ring(root, x + 6, y + 9, 5, kCyan, 1);
+        case 5: {  // clock synchronised
+            static const lv_point_precise_t kHour[] = {{8, 5}, {8, 9}};
+            static const lv_point_precise_t kMinute[] = {{8, 9}, {12, 11}};
+            IconPart(index, Ring(root, x + 2, y + 2, 12, kCyan, 2));
+            IconPart(index, Poly(root, x, y, kHour, 2, kCyan, 1));
+            IconPart(index, Poly(root, x, y, kMinute, 2, kCyan, 1));
             break;
         }
-        default: {  // gear
-            Ring(root, x + 3, y + 3, 10, kCyan, 2);
-            Rect(root, x + 7, y, 2, 3, kCyan, 1);
-            Rect(root, x + 7, y + 13, 2, 3, kCyan, 1);
-            Rect(root, x, y + 7, 3, 2, kCyan, 1);
-            Rect(root, x + 13, y + 7, 3, 2, kCyan, 1);
+        default: {  // speaker volume above zero
+            static const lv_point_precise_t kWave1[] = {{9, 4}, {12, 8}, {9, 12}};
+            static const lv_point_precise_t kWave2[] = {{12, 2}, {16, 8}, {12, 14}};
+            IconPart(index, Rect(root, x + 2, y + 5, 5, 6, kCyan, 1));
+            IconPart(index, Poly(root, x, y, kWave1, 3, kCyan, 1));
+            IconPart(index, Poly(root, x, y, kWave2, 3, kCyan, 1));
             break;
         }
     }
@@ -376,7 +408,11 @@ void BuildNavIcon(lv_obj_t* root, int center, int index) {
 void BuildNav(lv_obj_t* root) {
     Panel(root, 0, 210, kScreenW, 30, kBarBg, 0, 0, 0);
     Rect(root, 0, 210, kScreenW, 1, kCardLine);
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < kIconLamps; ++i) {
+        g_icon_state[i] = -1;
+        g_icon_part_count[i] = 0;
+    }
+    for (int i = 0; i < kIconLamps; ++i) {
         BuildNavIcon(root, 23 + i * 45, i);
     }
 }
@@ -684,6 +720,7 @@ void UpdateMedia() {
         g_ui.last_playing = playing;
         g_ui.last_station.clear();  // force the label below to be rewritten
     }
+    g_ui.title_known = playing && !MusicTester::GetInstance().CurrentTitle().empty();
     if (line != g_ui.last_station) {
         g_ui.last_station = line;
         lv_label_set_text(g_ui.station_text, line.c_str());
@@ -734,6 +771,14 @@ void Tick(lv_timer_t*) {
     UpdateClock();
     UpdateWeather();
     UpdateMedia();
+
+    SetIconActive(0, state == kDeviceStateIdle);
+    SetIconActive(1, g_ui.last_playing);
+    SetIconActive(2, g_ui.last_playing && g_ui.title_known);
+    SetIconActive(3, g_ui.last_rssi != 0 && g_ui.last_rssi != 1000);
+    SetIconActive(4, g_ui.last_code >= 0);
+    SetIconActive(5, !g_ui.last_clock.empty() && g_ui.last_clock != "--:--");
+    SetIconActive(6, g_ui.last_volume > 0);
 
     // the portrait is a short loop of stills cut from the clip, one per tick
     if (g_ui.picture != nullptr && face_frame_count > 1) {
