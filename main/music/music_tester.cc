@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <vector>
 
@@ -579,6 +580,15 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     std::vector<int16_t> pcm(4096 * 4);
     esp_audio_dec_info_t info = {};
 
+    // Jitter buffer: the Yandex stream arrives in bursts and the link is slower than real time
+    // at 192 kbps, so nothing is sent to the speaker until a few seconds are in hand; after that
+    // the buffer is kept at this level and only refilled as it drains.
+    std::deque<std::vector<uint8_t>> queued;
+    constexpr size_t kStartPackets = 25;  // 1.5 s of 60 ms frames before the first sound
+    constexpr size_t kKeepPackets = 50;   // 3 s cushion once playing
+    bool output_started = false;
+    bool stream_ended = false;
+
     audio.ResetDecoder();
 
     while (true) {
@@ -598,14 +608,43 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
             }
         }
 
+        const size_t target =
+            stream_ended ? 1 : (output_started ? kKeepPackets : kStartPackets);
+        if (queued.size() >= target && !queued.empty()) {
+            auto payload = std::move(queued.front());
+            queued.pop_front();
+            auto packet = std::make_unique<AudioStreamPacket>();
+            packet->sample_rate = kOutputRate;
+            packet->frame_duration = OPUS_FRAME_DURATION_MS;
+            packet->payload = std::move(payload);
+            if (!audio.PushPacketToDecodeQueue(std::move(packet), true)) {
+                ESP_LOGW(TAG, "Decode queue full, dropping frame");
+            }
+            if (!output_started && queued.size() + 1 >= kStartPackets) {
+                output_started = true;
+                ESP_LOGI(TAG, "Buffered %u packets, starting playback",
+                         static_cast<unsigned>(queued.size()));
+            }
+            continue;
+        }
+        if (stream_ended) {
+            if (queued.empty()) {
+                ESP_LOGI(TAG, "Buffer drained");
+                break;
+            }
+            continue;
+        }
+
         auto read = http->Read(reinterpret_cast<char*>(input.data()), input.size());
         if (!read) {
             ESP_LOGE(TAG, "Read failed: %s", read.error().ToString().c_str());
-            break;
+            stream_ended = true;
+            continue;
         }
         if (*read == 0) {
             ESP_LOGI(TAG, "Stream finished");
-            break;
+            stream_ended = true;
+            continue;
         }
 
         size_t offset = 0;
@@ -699,14 +738,8 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
 
                     if (esp_opus_enc_process(encoder, &in, &enc_out) == ESP_AUDIO_ERR_OK &&
                         enc_out.encoded_bytes > 0) {
-                        auto packet = std::make_unique<AudioStreamPacket>();
-                        packet->sample_rate = kOutputRate;
-                        packet->frame_duration = OPUS_FRAME_DURATION_MS;
-                        packet->payload.assign(opus_buf.data(),
-                                               opus_buf.data() + enc_out.encoded_bytes);
-                        if (!audio.PushPacketToDecodeQueue(std::move(packet), true)) {
-                            ESP_LOGW(TAG, "Decode queue full, dropping frame");
-                        }
+                        queued.emplace_back(opus_buf.begin(),
+                                            opus_buf.begin() + enc_out.encoded_bytes);
                     }
                     mono_fill = 0;
                 }
