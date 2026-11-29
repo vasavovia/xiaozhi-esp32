@@ -812,6 +812,20 @@ void PanelCommand(const char* text) {
         } else {
             ESP_LOGI(PANEL_TAG, "vol no codec");
         }
+    } else if (command.rfind("gain ", 0) == 0) {
+        float gain = static_cast<float>(std::atof(command.c_str() + 5));
+        if (gain < 0.0f) {
+            gain = 0.0f;
+        } else if (gain > 42.0f) {
+            gain = 42.0f;
+        }
+        auto* codec = Board::GetInstance().GetAudioCodec();
+        if (codec != nullptr) {
+            codec->SetInputGain(gain);
+            ESP_LOGI(PANEL_TAG, "gain ok %.0f", gain);
+        } else {
+            ESP_LOGI(PANEL_TAG, "gain no codec");
+        }
     } else if (command == "state") {
         PanelReport();
     }

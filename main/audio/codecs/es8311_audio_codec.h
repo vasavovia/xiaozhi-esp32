@@ -36,6 +36,8 @@ public:
     virtual ~Es8311AudioCodec();
 
     virtual void SetOutputVolume(int volume) override;
+    // applied immediately when the device is open, so the gain can be tuned from the console
+    virtual void SetInputGain(float gain) override;
     virtual void EnableInput(bool enable) override;
     virtual void EnableOutput(bool enable) override;
 };
