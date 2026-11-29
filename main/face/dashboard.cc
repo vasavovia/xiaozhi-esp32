@@ -78,6 +78,8 @@ struct Ui {
     lv_obj_t* volume_text = nullptr;
 
     lv_obj_t* frame = nullptr;
+    lv_obj_t* picture = nullptr;
+    int frame_index = 0;
     const lv_font_t* font = nullptr;
 
     lv_obj_t* station_text = nullptr;
@@ -221,8 +223,9 @@ void BuildPortrait(lv_obj_t* root) {
     lv_obj_set_style_clip_corner(holder, true, 0);
 
     lv_obj_t* picture = lv_image_create(holder);
-    lv_image_set_src(picture, &face_portrait);
+    lv_image_set_src(picture, &face_frames[0]);
     lv_obj_set_pos(picture, 0, 0);
+    g_ui.picture = picture;
 
     // border drawn after the picture so it stays on top; its colour tracks the device state
     g_ui.frame = Panel(card, kPortraitInset, kPortraitInset, kPortraitW, kPortraitH, kBg, 8,
@@ -731,6 +734,12 @@ void Tick(lv_timer_t*) {
     UpdateClock();
     UpdateWeather();
     UpdateMedia();
+
+    // the portrait is a short loop of stills cut from the clip, one per tick
+    if (g_ui.picture != nullptr && face_frame_count > 1) {
+        g_ui.frame_index = (g_ui.frame_index + 1) % face_frame_count;
+        lv_image_set_src(g_ui.picture, &face_frames[g_ui.frame_index]);
+    }
 }
 
 }  // namespace

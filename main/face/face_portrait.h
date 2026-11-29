@@ -3,7 +3,8 @@
 
 #include <lvgl.h>
 
-// 138x168 RGB565 portrait generated from the reference art.
-extern const lv_image_dsc_t face_portrait;
+// 138x168 RGB565 frames cut from the clip's storyboard stills.
+extern const lv_image_dsc_t face_frames[];
+extern const int face_frame_count;
 
 #endif  // FACE_PORTRAIT_H
