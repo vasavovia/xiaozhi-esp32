@@ -12,6 +12,7 @@
 #include <esp_netif.h>
 #include <esp_random.h>
 #include <esp_timer.h>
+#include <esp_wifi.h>
 #include "esp_audio_dec.h"
 #include "esp_audio_dec_default.h"
 #include "esp_audio_enc.h"
@@ -214,6 +215,15 @@ bool MusicTester::StartPlaylist(const std::string& playlist, std::string& error)
 }
 
 bool MusicTester::StartMusic(std::string& error) {
+    // Streaming needs the radio awake: with modem sleep (the log's «Set ps type: 2») the board
+    // pulled about 20 KB/s while 192 kbps needs 24, so the I2S starved and the music gap-gapped.
+    esp_err_t ps = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (ps != ESP_OK) {
+        ESP_LOGW(TAG, "Could not turn off Wi-Fi power save: %d", static_cast<int>(ps));
+    } else {
+        ESP_LOGI(TAG, "Wi-Fi power save off for streaming");
+    }
+
     if (IsPlaying()) {
         bool stopping = false;
         {
@@ -491,6 +501,10 @@ void MusicTester::PlayShuffledLikes(YandexMusic& client) {
 void MusicTester::StreamOne(const std::string& url) {
     ESP_LOGI(TAG, "Open %s", url.c_str());
 
+    // the firmware re-applies its power-save policy on state changes, so hold the radio awake
+    // for every track, not just at the moment music was started
+    esp_wifi_set_ps(WIFI_PS_NONE);
+
     // The MP3 is decoded to 24 kHz mono PCM and written straight to the codec. The old path
     // re-encoded everything to Opus only for the audio service to decode it again; the board
     // could not keep up with the stream while doing that, so tracks were cut every couple of
@@ -627,7 +641,19 @@ void MusicTester::StreamOne(const std::string& url) {
                     pcm.resize((frame.needed_size + sizeof(int16_t) - 1) / sizeof(int16_t));
                     continue;
                 }
-                break;
+                // A broken frame must not stop the stream: jump to the next MPEG sync word and
+                // carry on, otherwise one bad frame costs the rest of the chunk.
+                size_t scan = consumed_total + 1;
+                while (scan + 1 < pending.size() &&
+                       !(pending[scan] == 0xFF && (pending[scan + 1] & 0xE0) == 0xE0)) {
+                    ++scan;
+                }
+                if (scan + 1 >= pending.size()) {
+                    consumed_total = pending.size();
+                    break;
+                }
+                consumed_total = scan;
+                continue;
             }
             if (frame.decoded_size == 0) {
                 if (raw.consumed == 0) {
