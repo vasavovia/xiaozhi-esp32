@@ -1023,8 +1023,9 @@ void StartTokenProvisioning() {
 void InitializeMusicTester() {
     esp_audio_dec_register_default();
 
-    usb_serial_jtag_driver_config_t usb_cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
-    usb_serial_jtag_driver_install(&usb_cfg);
+    // No usb_serial_jtag_driver_install here: taking the peripheral away from the console also
+    // disables the DTR/RTS control lines, and the board then stops answering esptool. Commands
+    // are read from the console VFS on stdin instead.
     if (xTaskCreate(PanelSerialTask, "panel_usb", 4096, nullptr, 2, nullptr) != pdPASS) {
         ESP_LOGW(TAG, "Panel serial task could not be created");
     }
