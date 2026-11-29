@@ -56,10 +56,10 @@ constexpr int kPortraitH = kLeftH - 2 * kPortraitInset;
 
 constexpr int kRightX = 158;
 constexpr int kRightW = 158;
+// «Сейчас играет» has the height the wind row used to take, so a long
+// «исполнитель — название» can wrap instead of being cut at the card edge.
 constexpr int kMediaY = 28;
-constexpr int kMediaH = 76;
-constexpr int kWindY = 108;
-constexpr int kWindH = 26;
+constexpr int kMediaH = 106;
 constexpr int kWeatherY = 138;
 constexpr int kWeatherH = 70;
 
@@ -84,9 +84,6 @@ struct Ui {
     lv_obj_t* header_text = nullptr;
     lv_obj_t* city_text = nullptr;
 
-    lv_obj_t* wind_text = nullptr;
-    lv_obj_t* wind_label = nullptr;
-
     Digit tens;
     Digit units;
     lv_obj_t* degree = nullptr;
@@ -102,7 +99,6 @@ struct Ui {
 
     int last_temp = 1000;
     int last_code = -1;
-    int last_wind10 = -1;
     int last_volume = -1;
     int last_rssi = 1000;
     int last_state = -1;
@@ -247,20 +243,13 @@ void BuildMedia(lv_obj_t* root) {
     lv_obj_set_style_text_font(g_ui.station_text, g_ui.font, 0);
     lv_obj_set_style_text_color(g_ui.station_text, lv_color_hex(kDim), 0);
     lv_obj_set_style_text_align(g_ui.station_text, LV_TEXT_ALIGN_LEFT, 0);
-    lv_label_set_long_mode(g_ui.station_text, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(g_ui.station_text, 8, 32);
+    lv_obj_set_style_text_line_space(g_ui.station_text, 2, 0);
+    lv_label_set_long_mode(g_ui.station_text, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(g_ui.station_text, 8, 30);
     lv_obj_set_width(g_ui.station_text, kRightW - 16);
     lv_label_set_text(g_ui.station_text,
                       "\xd0\x9d\xd0\xb5 \xd0\xb8\xd0\xb3\xd1\x80\xd0\xb0\xd0\xb5\xd1\x82");
     g_ui.last_station.clear();
-}
-
-// ---------------------------------------------------------------- wind card
-void BuildWind(lv_obj_t* root) {
-    lv_obj_t* card = Panel(root, kRightX, kWindY, kRightW, kWindH, kCardBg, 8, kCardLine, 1);
-    g_ui.wind_label = Text(card, 8, -2, 100,
-                           "\xd0\x92\xd0\xb5\xd1\x82\xd0\xb5\xd1\x80, \xd0\xbc/\xd1\x81", kDim);
-    g_ui.wind_text = Text(card, 108, -2, 42, "--", kWhite, LV_TEXT_ALIGN_RIGHT);
 }
 
 // ---------------------------------------------------------------- weather card
@@ -545,7 +534,6 @@ void Build() {
     BuildTopBar(g_ui.root);
     BuildPortrait(g_ui.root);
     BuildMedia(g_ui.root);
-    BuildWind(g_ui.root);
     BuildWeather(g_ui.root);
     BuildNav(g_ui.root);
 
@@ -672,13 +660,6 @@ void UpdateWeather() {
         g_ui.last_code = code;
         ApplyWeatherIcon(code);
     }
-    int wind10 = static_cast<int>(std::lround(wind * 10.0f));
-    if (wind10 != g_ui.last_wind10) {
-        g_ui.last_wind10 = wind10;
-        char buf[16];
-        snprintf(buf, sizeof(buf), "%.1f", wind);
-        lv_label_set_text(g_ui.wind_text, buf);
-    }
 }
 
 void UpdateMedia() {
@@ -741,8 +722,6 @@ void Tick(lv_timer_t*) {
         lv_obj_set_style_text_font(g_ui.station_text, font, 0);
         lv_obj_set_style_text_font(g_ui.header_text, font, 0);
         lv_obj_set_style_text_font(g_ui.city_text, font, 0);
-        lv_obj_set_style_text_font(g_ui.wind_label, font, 0);
-        lv_obj_set_style_text_font(g_ui.wind_text, font, 0);
         ESP_LOGI(TAG, "dashboard font refreshed");
     }
 

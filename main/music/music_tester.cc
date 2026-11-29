@@ -32,7 +32,6 @@
 namespace {
 
 constexpr int kOutputRate = ESP_AUDIO_SAMPLE_RATE_24K;
-constexpr int kFrameSamples = kOutputRate * OPUS_FRAME_DURATION_MS / 1000;
 constexpr int kHttpTimeoutMs = 20000;
 
 int16_t ToMono(const int16_t* frame, int channels) {    if (channels <= 1) {
@@ -492,7 +491,15 @@ void MusicTester::PlayShuffledLikes(YandexMusic& client) {
 void MusicTester::StreamOne(const std::string& url) {
     ESP_LOGI(TAG, "Open %s", url.c_str());
 
-    auto& audio = Application::GetInstance().GetAudioService();
+    // The MP3 is decoded to 24 kHz mono PCM and written straight to the codec. The old path
+    // re-encoded everything to Opus only for the audio service to decode it again; the board
+    // could not keep up with the stream while doing that, so tracks were cut every couple of
+    // minutes with «HTTP content receive timeout».
+    auto* codec = Board::GetInstance().GetAudioCodec();
+    if (codec == nullptr) {
+        ESP_LOGE(TAG, "No audio codec");
+        return;
+    }
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(3);
     if (!http) {
         ESP_LOGE(TAG, "No HTTP client");
@@ -521,7 +528,6 @@ void MusicTester::StreamOne(const std::string& url) {
         http->Close();
         return;
     }
-    ESP_LOGI(TAG, "Streaming, status %d", *status);
 
     esp_audio_dec_cfg_t dec_cfg = {};
     dec_cfg.type = ESP_AUDIO_TYPE_MP3;
@@ -531,39 +537,21 @@ void MusicTester::StreamOne(const std::string& url) {
         http->Close();
         return;
     }
-
-    esp_opus_enc_config_t enc_cfg = AS_OPUS_ENC_CONFIG();
-    enc_cfg.sample_rate = kOutputRate;
-    enc_cfg.bitrate = ESP_OPUS_BITRATE_AUTO;
-    void* encoder = nullptr;
-    esp_audio_err_t enc_err = esp_opus_enc_open(&enc_cfg, sizeof(enc_cfg), &encoder);
-    if (enc_err != ESP_AUDIO_ERR_OK || encoder == nullptr) {
-        ESP_LOGE(TAG, "Opus encoder open failed: %d", static_cast<int>(enc_err));
-        esp_audio_dec_close(decoder);
-        http->Close();
-        return;
-    }
-
-    int enc_frame_size = 0;
-    int enc_out_size = 0;
-    esp_opus_enc_get_frame_size(encoder, &enc_frame_size, &enc_out_size);
-    ESP_LOGI(TAG, "Opus frame %d bytes (%d samples), out buffer %d bytes", enc_frame_size,
-             enc_frame_size / static_cast<int>(sizeof(int16_t)), enc_out_size);
-
-    std::vector<uint8_t> opus_buf(enc_out_size > 0 ? enc_out_size : 1024);
-    std::vector<int16_t> mono_frame(kFrameSamples);
-    int mono_fill = 0;
-    double resample_pos = 0.0;
-    int last_src_rate = 0;
+    ESP_LOGI(TAG, "Streaming, status %d", *status);
 
     std::vector<uint8_t> input(16384);
     std::vector<uint8_t> pending;
-    pending.reserve(32768);
-    bool id3_checked = false;
+    pending.reserve(65536);
     std::vector<int16_t> pcm(4096 * 4);
+    std::vector<int16_t> out;
+    out.reserve(kOutputRate / 2);
     esp_audio_dec_info_t info = {};
 
-    audio.ResetDecoder();
+    bool id3_checked = false;
+    double resample_pos = 0.0;
+    int last_src_rate = 0;
+    int64_t bytes = 0;
+    int64_t mark_us = esp_timer_get_time();
 
     while (true) {
         if (StopRequested()) {
@@ -577,7 +565,7 @@ void MusicTester::StreamOne(const std::string& url) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (skip_requested_) {
-                ESP_LOGI(TAG, "Next station requested");
+                ESP_LOGI(TAG, "Skip requested");
                 break;
             }
         }
@@ -590,6 +578,16 @@ void MusicTester::StreamOne(const std::string& url) {
         if (*read == 0) {
             ESP_LOGI(TAG, "Stream finished");
             break;
+        }
+        bytes += static_cast<int64_t>(*read);
+
+        int64_t now_us = esp_timer_get_time();
+        if (now_us - mark_us > 10000000) {
+            double kbps = static_cast<double>(bytes) / 1024.0 * 1e6 /
+                          static_cast<double>(now_us - mark_us);
+            ESP_LOGI(TAG, "Stream: %.1f KB/s", kbps);
+            bytes = 0;
+            mark_us = now_us;
         }
 
         size_t offset = 0;
@@ -607,6 +605,7 @@ void MusicTester::StreamOne(const std::string& url) {
         }
 
         pending.insert(pending.end(), input.begin() + offset, input.begin() + length);
+        out.clear();
 
         size_t consumed_total = 0;
         while (consumed_total < pending.size()) {
@@ -615,22 +614,22 @@ void MusicTester::StreamOne(const std::string& url) {
             raw.len = pending.size() - consumed_total;
             raw.frame_recover = ESP_AUDIO_DEC_RECOVERY_NONE;
 
-            esp_audio_dec_out_frame_t out = {};
-            out.buffer = reinterpret_cast<uint8_t*>(pcm.data());
-            out.len = pcm.size() * sizeof(int16_t);
+            esp_audio_dec_out_frame_t frame = {};
+            frame.buffer = reinterpret_cast<uint8_t*>(pcm.data());
+            frame.len = pcm.size() * sizeof(int16_t);
 
-            esp_audio_err_t err = esp_audio_dec_process(decoder, &raw, &out);
+            esp_audio_err_t err = esp_audio_dec_process(decoder, &raw, &frame);
             if (raw.consumed > 0) {
                 consumed_total += raw.consumed;
             }
             if (err != ESP_AUDIO_ERR_OK) {
-                if (out.needed_size > out.len) {
-                    pcm.resize((out.needed_size + sizeof(int16_t) - 1) / sizeof(int16_t));
+                if (frame.needed_size > frame.len) {
+                    pcm.resize((frame.needed_size + sizeof(int16_t) - 1) / sizeof(int16_t));
                     continue;
                 }
                 break;
             }
-            if (out.decoded_size == 0) {
+            if (frame.decoded_size == 0) {
                 if (raw.consumed == 0) {
                     break;
                 }
@@ -646,43 +645,18 @@ void MusicTester::StreamOne(const std::string& url) {
                 resample_pos = 0.0;
             }
 
-            int frames = out.decoded_size / (sizeof(int16_t) * channels);
+            int frames = frame.decoded_size / (sizeof(int16_t) * channels);
             if (frames < 2) {
                 continue;
             }
             const int16_t* src = pcm.data();
             double step = static_cast<double>(rate) / kOutputRate;
-
             while (resample_pos < frames - 1) {
                 int idx = static_cast<int>(resample_pos);
                 double frac = resample_pos - idx;
                 int16_t s0 = ToMono(src + idx * channels, channels);
                 int16_t s1 = ToMono(src + (idx + 1) * channels, channels);
-                int16_t value = static_cast<int16_t>(s0 + (s1 - s0) * frac);
-
-                mono_frame[mono_fill++] = value;
-                if (mono_fill == kFrameSamples) {
-                    esp_audio_enc_in_frame_t in = {};
-                    in.buffer = reinterpret_cast<uint8_t*>(mono_frame.data());
-                    in.len = kFrameSamples * sizeof(int16_t);
-                    esp_audio_enc_out_frame_t enc_out = {};
-                    enc_out.buffer = opus_buf.data();
-                    enc_out.len = opus_buf.size();
-                    enc_out.encoded_bytes = 0;
-
-                    if (esp_opus_enc_process(encoder, &in, &enc_out) == ESP_AUDIO_ERR_OK &&
-                        enc_out.encoded_bytes > 0) {
-                        auto packet = std::make_unique<AudioStreamPacket>();
-                        packet->sample_rate = kOutputRate;
-                        packet->frame_duration = OPUS_FRAME_DURATION_MS;
-                        packet->payload.assign(opus_buf.data(),
-                                               opus_buf.data() + enc_out.encoded_bytes);
-                        if (!audio.PushPacketToDecodeQueue(std::move(packet), true)) {
-                            ESP_LOGW(TAG, "Decode queue full, dropping frame");
-                        }
-                    }
-                    mono_fill = 0;
-                }
+                out.push_back(static_cast<int16_t>(s0 + (s1 - s0) * frac));
                 resample_pos += step;
             }
             resample_pos -= frames;
@@ -696,12 +670,26 @@ void MusicTester::StreamOne(const std::string& url) {
                      static_cast<unsigned>(pending.size()));
             pending.clear();
         }
+
+        if (!out.empty()) {
+            // write in 100 ms slices so a wake word or a reply cuts in quickly
+            const size_t slice = static_cast<size_t>(kOutputRate / 10);
+            for (size_t at = 0; at < out.size(); at += slice) {
+                if (StopRequested() || AssistantBusy()) {
+                    break;
+                }
+                size_t count = std::min(slice, out.size() - at);
+                std::vector<int16_t> part(out.begin() + at, out.begin() + at + count);
+                // blocks until the I2S buffers take it, which paces playback to real time
+                codec->OutputData(part);
+            }
+        }
     }
 
-    esp_opus_enc_close(encoder);
     esp_audio_dec_close(decoder);
     http->Close();
 }
+
 
 namespace {
 
