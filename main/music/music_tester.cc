@@ -14,6 +14,8 @@
 #include <esp_random.h>
 #include <esp_timer.h>
 #include <esp_wifi.h>
+#include "driver/usb_serial_jtag.h"
+#include <unistd.h>
 #include "esp_audio_dec.h"
 #include "esp_audio_dec_default.h"
 #include "esp_audio_enc.h"
@@ -305,6 +307,12 @@ bool MusicTester::WaitForWorkerExit(int timeout_ms) {
     return task_handle_ == nullptr;
 }
 
+void MusicTester::NextTrack() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    skip_requested_ = true;
+    ESP_LOGI(TAG, "Next track requested");
+}
+
 void MusicTester::Stop() {
     std::lock_guard<std::mutex> lock(mutex_);
     stop_requested_ = true;
@@ -508,6 +516,13 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     // streaming needs the radio awake; with modem sleep the board pulled ~20 KB/s where
     // 192 kbps needs 24, so the queue starved and the music gap-gapped
     esp_wifi_set_ps(WIFI_PS_NONE);
+
+    // a «next track» request is consumed by this call, so clear it here or every following
+    // track would break on entry
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        skip_requested_ = false;
+    }
 
     auto& audio = Application::GetInstance().GetAudioService();
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(3);
@@ -755,6 +770,100 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     http->Close();
 }
 
+
+// ---------------------------------------------------------------- USB control channel
+// The panel has no touch, so the laptop drives it over the same USB cable that carries the
+// console: one command per line in, one `PANEL:` line out every two seconds.
+namespace {
+
+#define PANEL_TAG "PANEL"
+
+void PanelReport() {
+    auto& music = MusicTester::GetInstance();
+    ESP_LOGI(PANEL_TAG, "%s|%s", music.Status().c_str(), music.CurrentTitle().c_str());
+}
+
+void PanelCommand(const char* text) {
+    std::string command(text);
+    std::string error;
+    if (command == "toggle") {
+        bool ok = MusicTester::GetInstance().Toggle(error);
+        ESP_LOGI(PANEL_TAG, "toggle %s", ok ? "ok" : error.c_str());
+    } else if (command == "play") {
+        bool ok = MusicTester::GetInstance().StartMusic(error);
+        ESP_LOGI(PANEL_TAG, "play %s", ok ? "ok" : error.c_str());
+    } else if (command == "stop") {
+        MusicTester::GetInstance().Stop();
+        ESP_LOGI(PANEL_TAG, "stop ok");
+    } else if (command == "next") {
+        MusicTester::GetInstance().NextTrack();
+        ESP_LOGI(PANEL_TAG, "next ok");
+    } else if (command.rfind("vol ", 0) == 0) {
+        int level = std::atoi(command.c_str() + 4);
+        if (level < 0) {
+            level = 0;
+        } else if (level > 100) {
+            level = 100;
+        }
+        auto* codec = Board::GetInstance().GetAudioCodec();
+        if (codec != nullptr) {
+            codec->SetOutputVolume(level);
+            ESP_LOGI(PANEL_TAG, "vol ok %d", level);
+        } else {
+            ESP_LOGI(PANEL_TAG, "vol no codec");
+        }
+    } else if (command == "state") {
+        PanelReport();
+    }
+}
+
+void PanelSerialTask(void*) {
+    char line[96];
+    size_t filled = 0;
+    int64_t last_report = 0;
+    bool stdin_ok = true;
+    ESP_LOGI(PANEL_TAG, "serial control ready");
+
+    while (true) {
+        uint8_t ch = 0;
+        int got = 0;
+        // the console VFS owns stdin, so try it first and fall back to the driver ring
+        if (stdin_ok) {
+            int n = static_cast<int>(read(STDIN_FILENO, &ch, 1));
+            if (n == 1) {
+                got = 1;
+            } else if (n < 0) {
+                stdin_ok = false;
+            }
+        }
+        if (got == 0) {
+            if (usb_serial_jtag_read_bytes(&ch, 1, pdMS_TO_TICKS(50)) == 1) {
+                got = 1;
+            }
+        }
+
+        if (got == 1) {
+            if (ch == '\n' || ch == '\r') {
+                if (filled > 0) {
+                    line[filled] = '\0';
+                    PanelCommand(line);
+                    filled = 0;
+                }
+            } else if (filled + 1 < sizeof(line)) {
+                line[filled++] = static_cast<char>(ch);
+            }
+        }
+
+        int64_t now = esp_timer_get_time();
+        if (now - last_report > 2000000) {
+            last_report = now;
+            PanelReport();
+        }
+    }
+}
+
+}  // namespace
+
 namespace {
 
 httpd_handle_t g_token_server = nullptr;
@@ -771,6 +880,22 @@ esp_err_t PlayHandler(httpd_req_t* req) {
     } else {
         httpd_resp_sendstr(req, "usage: /play (Моя волна) | /toggle | /status | /vol?value=NN");
     }
+    return ESP_OK;
+}
+
+esp_err_t NextHandler(httpd_req_t* req) {
+    MusicTester::GetInstance().NextTrack();
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, "ok: next");
+    return ESP_OK;
+}
+
+// One line for the laptop panel: state, then the track title.
+esp_err_t StateHandler(httpd_req_t* req) {
+    auto& music = MusicTester::GetInstance();
+    std::string body = music.Status() + "\n" + music.CurrentTitle();
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, body.c_str());
     return ESP_OK;
 }
 
@@ -837,6 +962,18 @@ void StartTokenHttpd() {
     play.handler = PlayHandler;
     httpd_register_uri_handler(g_token_server, &play);
 
+    httpd_uri_t next = {};
+    next.uri = "/next";
+    next.method = HTTP_GET;
+    next.handler = NextHandler;
+    httpd_register_uri_handler(g_token_server, &next);
+
+    httpd_uri_t state = {};
+    state.uri = "/state";
+    state.method = HTTP_GET;
+    state.handler = StateHandler;
+    httpd_register_uri_handler(g_token_server, &state);
+
     httpd_uri_t toggle = {};
     toggle.uri = "/toggle";
     toggle.method = HTTP_GET;
@@ -885,6 +1022,12 @@ void StartTokenProvisioning() {
 
 void InitializeMusicTester() {
     esp_audio_dec_register_default();
+
+    usb_serial_jtag_driver_config_t usb_cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    usb_serial_jtag_driver_install(&usb_cfg);
+    if (xTaskCreate(PanelSerialTask, "panel_usb", 4096, nullptr, 2, nullptr) != pdPASS) {
+        ESP_LOGW(TAG, "Panel serial task could not be created");
+    }
 
     StartTokenProvisioning();
 

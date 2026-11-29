@@ -22,8 +22,10 @@ public:
     std::string CurrentStation();
     bool StartPlaylist(const std::string& playlist, std::string& error);
     bool StartMusic(std::string& error);
-    // One button press: stop if something is playing, otherwise start «Моя волна».
+    // One button press: stop if something is playing, otherwise start the shuffled likes.
     bool Toggle(std::string& error);
+    // Drop the current track and move on to the next one in the shuffled order.
+    void NextTrack();
     void Stop();
     bool IsPlaying();
     std::string Status();
