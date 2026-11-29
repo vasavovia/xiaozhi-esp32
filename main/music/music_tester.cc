@@ -780,6 +780,11 @@ namespace {
 #define PANEL_TAG "PANEL"
 
 void PanelReport() {
+    // The firmware turns modem sleep back on after every connect, and with it the cloud's audio
+    // packets arrive out of sequence («Received audio packet with wrong sequence»), which is
+    // heard as swallowed word endings. Re-assert it with every report; it is a cheap call.
+    esp_wifi_set_ps(WIFI_PS_NONE);
+
     auto& music = MusicTester::GetInstance();
     ESP_LOGI(PANEL_TAG, "%s|%s", music.Status().c_str(), music.CurrentTitle().c_str());
 }
