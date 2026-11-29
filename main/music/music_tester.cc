@@ -683,18 +683,10 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
                     pcm.resize((out.needed_size + sizeof(int16_t) - 1) / sizeof(int16_t));
                     continue;
                 }
-                // jump to the next MPEG sync word instead of dropping the rest of the chunk
-                size_t scan = consumed_total + 1;
-                while (scan + 1 < pending.size() &&
-                       !(pending[scan] == 0xFF && (pending[scan + 1] & 0xE0) == 0xE0)) {
-                    ++scan;
-                }
-                if (scan + 1 >= pending.size()) {
-                    consumed_total = pending.size();
-                    break;
-                }
-                consumed_total = scan;
-                continue;
+                // Leave the frame in «pending»: the decoder wanted more bytes than the buffer had.
+                // Scanning for 0xFF 0xEx here was a mistake — MP3 payloads are full of those
+                // bytes, so the reader jumped into the middle of frames and decoded noise.
+                break;
             }
             if (out.decoded_size == 0) {
                 if (raw.consumed == 0) {
