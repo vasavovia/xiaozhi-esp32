@@ -821,25 +821,18 @@ void PanelSerialTask(void*) {
     char line[96];
     size_t filled = 0;
     int64_t last_report = 0;
-    bool stdin_ok = true;
     ESP_LOGI(PANEL_TAG, "serial control ready");
 
     while (true) {
         uint8_t ch = 0;
         int got = 0;
-        // the console VFS owns stdin, so try it first and fall back to the driver ring
-        if (stdin_ok) {
-            int n = static_cast<int>(read(STDIN_FILENO, &ch, 1));
-            if (n == 1) {
-                got = 1;
-            } else if (n < 0) {
-                stdin_ok = false;
-            }
-        }
-        if (got == 0) {
-            if (usb_serial_jtag_read_bytes(&ch, 1, pdMS_TO_TICKS(50)) == 1) {
-                got = 1;
-            }
+        // Only the console VFS: usb_serial_jtag_read_bytes() without an installed driver
+        // dereferences a null ring buffer and reboots the board.
+        int n = static_cast<int>(read(STDIN_FILENO, &ch, 1));
+        if (n == 1) {
+            got = 1;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(20));
         }
 
         if (got == 1) {
