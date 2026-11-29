@@ -15,6 +15,7 @@
 #include <esp_timer.h>
 #include <esp_wifi.h>
 #include "driver/usb_serial_jtag.h"
+#include <fcntl.h>
 #include <unistd.h>
 #include "esp_audio_dec.h"
 #include "esp_audio_dec_default.h"
@@ -835,13 +836,18 @@ void PanelSerialTask(void*) {
     char line[96];
     size_t filled = 0;
     int64_t last_report = 0;
+    int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
+    }
     ESP_LOGI(PANEL_TAG, "serial control ready");
 
     while (true) {
         uint8_t ch = 0;
         int got = 0;
-        // Only the console VFS: usb_serial_jtag_read_bytes() without an installed driver
-        // dereferences a null ring buffer and reboots the board.
+        // stdin must be non-blocking: a blocking read on the console VFS holds the USB lock, so
+        // the board stops printing anything (the laptop panel then looks dead) until more input
+        // arrives.
         int n = static_cast<int>(read(STDIN_FILENO, &ch, 1));
         if (n == 1) {
             got = 1;
