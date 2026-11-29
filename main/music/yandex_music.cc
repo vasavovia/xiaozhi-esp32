@@ -515,6 +515,9 @@ bool YandexMusic::ResolveTrackUrl(const std::string& track_id, std::string& url,
     std::string info_url;
     std::string codec = "mp3";
     int best_bitrate = -1;
+    // 320 kbps makes the S3 drop the odd MP3 frame; 192 is indistinguishable on this speaker
+    constexpr int kTargetBitrate = 192;
+    int best_diff = 100000;
     const cJSON* variants = cJSON_GetObjectItem(root, "result");
     if (cJSON_IsArray(variants)) {
         const cJSON* item = nullptr;
@@ -522,16 +525,16 @@ bool YandexMusic::ResolveTrackUrl(const std::string& track_id, std::string& url,
             std::string item_codec = GetStringField(item, "codec");
             const cJSON* bitrate = cJSON_GetObjectItem(item, "bitrateInKbps");
             std::string item_url = GetStringField(item, "downloadInfoUrl");
-            if (item_url.empty()) {
+            if (item_url.empty() || item_codec != "mp3") {
                 continue;
             }
             int value = cJSON_IsNumber(bitrate) ? bitrate->valueint : 0;
-            bool better_mp3 = item_codec == "mp3" && best_bitrate < 1000 && value > best_bitrate;
-            bool first_any = best_bitrate < 0;
-            if (better_mp3 || first_any) {
+            int diff = value > kTargetBitrate ? value - kTargetBitrate : kTargetBitrate - value;
+            if (best_bitrate < 0 || diff < best_diff) {
                 info_url = item_url;
                 codec = item_codec;
                 best_bitrate = value;
+                best_diff = diff;
             }
         }
     }
