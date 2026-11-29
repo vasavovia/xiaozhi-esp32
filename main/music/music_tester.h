@@ -21,7 +21,7 @@ public:
     void NextStation();
     std::string CurrentStation();
     bool StartPlaylist(const std::string& playlist, std::string& error);
-    bool StartWave(std::string& error);
+    bool StartMusic(std::string& error);
     // One button press: stop if something is playing, otherwise start «Моя волна».
     bool Toggle(std::string& error);
     void Stop();
@@ -35,7 +35,7 @@ private:
     static void WorkerEntry(void* arg);
     void WorkerTask();
     void PlayRadio();
-    void PlayWave(YandexMusic& client);
+    void PlayShuffledLikes(YandexMusic& client);
     void StreamOne(const std::string& url);
     bool StopRequested();
     // Waits for a stopping worker to finish, so a press or a spoken request that arrives while
@@ -48,7 +48,7 @@ private:
     bool skip_requested_ = false;
     bool switch_requested_ = false;
     bool playlist_mode_ = false;
-    bool wave_mode_ = false;
+    bool shuffle_mode_ = false;
     bool radio_mode_ = false;
     int radio_index_ = 0;
     std::string url_;

@@ -28,6 +28,11 @@ public:
     bool FetchWaveBatch(std::vector<YmTrack>& tracks, std::string& error);
     void SendWaveFeedback(const std::string& type, const std::string& track_id);
 
+    // «Мне нравится» as bare track ids, cheap enough to keep the whole library in RAM.
+    bool FetchLikedTracks(std::vector<std::string>& ids, std::string& error);
+    // Title and first artist of one track, for the screen and for the assistant's answer.
+    bool FetchTrackInfo(const std::string& track_id, std::string& title, std::string& error);
+
     static std::string GetToken();
     static void SetToken(const std::string& token);
 

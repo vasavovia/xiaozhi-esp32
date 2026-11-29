@@ -151,6 +151,18 @@ std::string GetStringField(const cJSON* object, const char* name) {
     return std::string();
 }
 
+// Track ids come as strings for new library entries and as bare numbers for older ones.
+std::string GetIdField(const cJSON* object, const char* name) {
+    const cJSON* item = cJSON_GetObjectItem(object, name);
+    if (cJSON_IsString(item) && item->valuestring != nullptr) {
+        return std::string(item->valuestring);
+    }
+    if (cJSON_IsNumber(item)) {
+        return std::to_string(static_cast<long long>(item->valuedouble));
+    }
+    return std::string();
+}
+
 std::string ExtractTag(const std::string& xml, const char* tag) {
     std::string open = std::string("<") + tag + ">";
     std::string close = std::string("</") + tag + ">";
@@ -312,9 +324,9 @@ bool YandexMusic::FetchWaveBatch(std::vector<YmTrack>& tracks, std::string& erro
         const cJSON* item = nullptr;
         cJSON_ArrayForEach(item, sequence) {
             const cJSON* track = cJSON_GetObjectItem(item, "track");
-            std::string id = GetStringField(track, "realId");
+            std::string id = GetIdField(track, "realId");
             if (id.empty()) {
-                id = GetStringField(track, "id");
+                id = GetIdField(track, "id");
             }
             if (id.empty()) {
                 continue;
@@ -475,9 +487,9 @@ bool YandexMusic::ResolvePlaylist(const std::string& name, std::vector<YmTrack>&
             if (!cJSON_IsObject(track)) {
                 track = entry;
             }
-            std::string id = GetStringField(track, "realId");
+            std::string id = GetIdField(track, "realId");
             if (id.empty()) {
-                id = GetStringField(track, "id");
+                id = GetIdField(track, "id");
             }
             if (id.empty()) {
                 continue;
@@ -496,6 +508,91 @@ bool YandexMusic::ResolvePlaylist(const std::string& name, std::vector<YmTrack>&
         error = "playlist is empty";
         return false;
     }
+    return true;
+}
+
+// The likes playlist gives bare ids with ?rich-tracks=false (31 KB for 224 tracks), which is the
+// only way to shuffle the whole library on an 8 MB board without pulling half a megabyte of JSON.
+bool YandexMusic::FetchLikedTracks(std::vector<std::string>& ids, std::string& error) {
+    ids.clear();
+    if (GetToken().empty()) {
+        error = "no yandex token provisioned";
+        return false;
+    }
+    if (!EnsureUid(error)) {
+        return false;
+    }
+
+    std::string body;
+    std::string url = std::string(kApiBase) + "/users/" + std::to_string(uid_) + "/playlists/" +
+                      std::to_string(kLikesKind) + "?rich-tracks=false";
+    if (!Get(url, body, error)) {
+        return false;
+    }
+
+    cJSON* root = ParseJson(body);
+    if (root == nullptr) {
+        error = "likes: bad json";
+        return false;
+    }
+    const cJSON* result = cJSON_GetObjectItem(root, "result");
+    const cJSON* list = cJSON_GetObjectItem(result, "tracks");
+    if (cJSON_IsArray(list)) {
+        ids.reserve(static_cast<size_t>(cJSON_GetArraySize(list)));
+        const cJSON* entry = nullptr;
+        cJSON_ArrayForEach(entry, list) {
+            const cJSON* track = cJSON_GetObjectItem(entry, "track");
+            if (!cJSON_IsObject(track)) {
+                track = entry;
+            }
+            std::string id = GetIdField(track, "realId");
+            if (id.empty()) {
+                id = GetIdField(track, "id");
+            }
+            if (!id.empty()) {
+                ids.push_back(id);
+            }
+        }
+    }
+    cJSON_Delete(root);
+
+    ESP_LOGI(TAG, "likes: %u tracks", static_cast<unsigned>(ids.size()));
+    if (ids.empty()) {
+        error = "likes playlist is empty";
+        return false;
+    }
+    return true;
+}
+
+bool YandexMusic::FetchTrackInfo(const std::string& track_id, std::string& title,
+                                 std::string& error) {
+    title.clear();
+    std::string body;
+    if (!Get(std::string(kApiBase) + "/tracks/" + track_id, body, error)) {
+        return false;
+    }
+    cJSON* root = ParseJson(body);
+    if (root == nullptr) {
+        error = "track: bad json";
+        return false;
+    }
+
+    // «/tracks/<id>» answers {"result": [ {…track…} ]}
+    const cJSON* result = cJSON_GetObjectItem(root, "result");
+    const cJSON* track = cJSON_IsArray(result) ? cJSON_GetArrayItem(result, 0) : result;
+    std::string name = GetStringField(track, "title");
+    std::string artist;
+    const cJSON* artists = cJSON_GetObjectItem(track, "artists");
+    if (cJSON_IsArray(artists)) {
+        artist = GetStringField(cJSON_GetArrayItem(artists, 0), "name");
+    }
+    cJSON_Delete(root);
+
+    if (name.empty()) {
+        error = "track: no title";
+        return false;
+    }
+    title = artist.empty() ? name : artist + " — " + name;
     return true;
 }
 

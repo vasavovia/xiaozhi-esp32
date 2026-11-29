@@ -10,6 +10,7 @@
 #include <esp_http_server.h>
 #include <esp_log.h>
 #include <esp_netif.h>
+#include <esp_random.h>
 #include <esp_timer.h>
 #include "esp_audio_dec.h"
 #include "esp_audio_dec_default.h"
@@ -123,7 +124,7 @@ bool MusicTester::StartUrl(const std::string& url, std::string& error) {
     url_ = url;
     playlist_.clear();
     playlist_mode_ = false;
-    wave_mode_ = false;
+    shuffle_mode_ = false;
     radio_mode_ = false;
     stop_requested_ = false;
     if (xTaskCreate(WorkerEntry, "music_player", 24576, this, 3, &task_handle_) != pdPASS) {
@@ -164,7 +165,7 @@ bool MusicTester::StartRadio(const std::string& name, std::string& error) {
     }
     radio_mode_ = true;
     playlist_mode_ = false;
-    wave_mode_ = false;
+    shuffle_mode_ = false;
     url_.clear();
     playlist_.clear();
     stop_requested_ = false;
@@ -202,7 +203,7 @@ bool MusicTester::StartPlaylist(const std::string& playlist, std::string& error)
     playlist_ = playlist;
     url_.clear();
     playlist_mode_ = true;
-    wave_mode_ = false;
+    shuffle_mode_ = false;
     radio_mode_ = false;
     stop_requested_ = false;
     if (xTaskCreate(WorkerEntry, "music_player", 24576, this, 3, &task_handle_) != pdPASS) {
@@ -213,7 +214,7 @@ bool MusicTester::StartPlaylist(const std::string& playlist, std::string& error)
     return true;
 }
 
-bool MusicTester::StartWave(std::string& error) {
+bool MusicTester::StartMusic(std::string& error) {
     if (IsPlaying()) {
         bool stopping = false;
         {
@@ -237,7 +238,7 @@ bool MusicTester::StartWave(std::string& error) {
     playlist_.clear();
     url_.clear();
     playlist_mode_ = false;
-    wave_mode_ = true;
+    shuffle_mode_ = true;
     radio_mode_ = false;
     stop_requested_ = false;
     if (xTaskCreate(WorkerEntry, "music_player", 24576, this, 3, &task_handle_) != pdPASS) {
@@ -276,7 +277,7 @@ bool MusicTester::Toggle(std::string& error) {
             return false;
         }
     }
-    return StartWave(error);
+    return StartMusic(error);
 }
 
 bool MusicTester::WaitForWorkerExit(int timeout_ms) {
@@ -319,8 +320,8 @@ std::string MusicTester::Status() {
         }
         return "playing radio";
     }
-    if (wave_mode_) {
-        return "playing my wave";
+    if (shuffle_mode_) {
+        return "playing liked music";
     }
     if (playlist_mode_) {
         return "playing playlist '" + playlist_ + "'";
@@ -337,14 +338,14 @@ void MusicTester::WorkerTask() {
     std::string url;
     std::string playlist;
     bool playlist_mode = false;
-    bool wave_mode = false;
+    bool shuffle_mode = false;
     bool radio_mode = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         url = url_;
         playlist = playlist_;
         playlist_mode = playlist_mode_;
-        wave_mode = wave_mode_;
+        shuffle_mode = shuffle_mode_;
         radio_mode = radio_mode_;
     }
 
@@ -363,9 +364,9 @@ void MusicTester::WorkerTask() {
 
     if (radio_mode) {
         PlayRadio();
-    } else if (wave_mode) {
+    } else if (shuffle_mode) {
         YandexMusic client;
-        PlayWave(client);
+        PlayShuffledLikes(client);
     } else if (playlist_mode) {
         YandexMusic client;
         std::vector<YmTrack> tracks;
@@ -432,43 +433,58 @@ void MusicTester::PlayRadio() {
     }
 }
 
-// «Моя волна»: keeps asking the rotor for the next batch (passing the previous batchId so the
-// tracks do not repeat) and reports trackStarted/trackFinished so the station adapts.
-void MusicTester::PlayWave(YandexMusic& client) {
+// Every liked track once, in a fresh random order each pass: the whole «Мне нравится» library is
+// fetched as bare ids (a few kilobytes), shuffled, played through, then fetched and shuffled
+// again so songs added meanwhile are picked up.
+void MusicTester::PlayShuffledLikes(YandexMusic& client) {
     std::string error;
+    std::string last_played;
+
     while (!StopRequested() && !AssistantBusy()) {
-        std::vector<YmTrack> batch;
-        if (!client.FetchWaveBatch(batch, error)) {
-            ESP_LOGE(TAG, "Wave batch failed: %s", error.c_str());
-            return;
+        std::vector<std::string> ids;
+        if (!client.FetchLikedTracks(ids, error)) {
+            ESP_LOGE(TAG, "Likes fetch failed: %s", error.c_str());
+            break;
         }
 
+        for (size_t i = ids.size() - 1; i > 0; --i) {
+            size_t j = esp_random() % (i + 1);
+            std::swap(ids[i], ids[j]);
+        }
+        // a new pass must not open with the track that just finished
+        if (!last_played.empty() && ids.size() > 1 && ids.front() == last_played) {
+            std::swap(ids.front(), ids[1 + esp_random() % (ids.size() - 1)]);
+        }
+        ESP_LOGI(TAG, "Shuffled %u liked tracks", static_cast<unsigned>(ids.size()));
+
         bool interrupted = false;
-        for (const auto& track : batch) {
+        for (const auto& id : ids) {
             if (StopRequested() || AssistantBusy()) {
                 interrupted = true;
                 break;
             }
+
+            std::string title;
+            std::string info_error;
+            if (client.FetchTrackInfo(id, title, info_error)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                current_title_ = title;
+            }
+
             std::string stream_url;
-            if (!client.ResolveTrackUrl(track.id, stream_url, error)) {
-                ESP_LOGW(TAG, "Skip %s: %s", track.title.c_str(), error.c_str());
+            if (!client.ResolveTrackUrl(id, stream_url, error)) {
+                ESP_LOGW(TAG, "Skip %s: %s", id.c_str(), error.c_str());
                 continue;
             }
-            ESP_LOGI(TAG, "Wave track: %s", track.title.c_str());
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                current_title_ = track.title;
-            }
-            client.SendWaveFeedback("trackStarted", track.id);
+            ESP_LOGI(TAG, "Liked track: %s", title.empty() ? id.c_str() : title.c_str());
+            last_played = id;
             StreamOne(stream_url);
-            client.SendWaveFeedback("trackFinished", track.id);
         }
         if (interrupted) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            current_title_.clear();
-            return;
+            break;
         }
     }
+
     std::lock_guard<std::mutex> lock(mutex_);
     current_title_.clear();
 }
@@ -693,11 +709,11 @@ httpd_handle_t g_token_server = nullptr;
 
 esp_err_t PlayHandler(httpd_req_t* req) {
     std::string error;
-    bool started = MusicTester::GetInstance().StartWave(error);
+    bool started = MusicTester::GetInstance().StartMusic(error);
 
     httpd_resp_set_type(req, "text/plain");
     if (started) {
-        httpd_resp_sendstr(req, "ok: playing my wave");
+        httpd_resp_sendstr(req, "ok: playing liked tracks");
     } else if (!error.empty()) {
         httpd_resp_sendstr(req, ("error: " + error).c_str());
     } else {
@@ -823,16 +839,17 @@ void InitializeMusicTester() {
     auto& server = McpServer::GetInstance();
 
     server.AddTool(
-        "self.music.play_wave",
-        "Start the user's personal Yandex Music radio «Моя волна» on the device speaker. "
-        "Use it for «включи мою волну», «включи музыку», «включи радио», «поставь что-нибудь». "
-        "It stops any previous playback first, and the wave then plays track after track by itself.",
+        "self.music.play_music",
+        "Start the user's music on the device speaker: every track from the Yandex Music "
+        "«Мне нравится» (liked) library, shuffled into a fresh random order and played one after "
+        "another, then reshuffled. Use it for «включи музыку», «включи мои любимые песни», "
+        "«поставь что-нибудь», «включи радио». It stops any previous playback first.",
         PropertyList(), [](const PropertyList&) -> ToolResult {
             std::string error;
-            if (!MusicTester::GetInstance().StartWave(error)) {
+            if (!MusicTester::GetInstance().StartMusic(error)) {
                 return std::unexpected(error);
             }
-            return std::string("playing my wave");
+            return std::string("playing liked tracks in random order");
         });
 
     server.AddTool("self.music.toggle", "Start or stop the music: stops it if the wave is playing, "
