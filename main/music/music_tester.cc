@@ -1063,6 +1063,12 @@ void InitializeMusicTester() {
             if (!MusicTester::GetInstance().StartMusic(error)) {
                 return std::unexpected(error);
             }
+            // Hang up: the request is done, and the player is told to wait for a calm device
+            // before it streams. Left in «listening» the answer never counts as finished, so the
+            // player waits its 30 s out and nothing is heard.
+            Application::GetInstance().Schedule([]() {
+                Application::GetInstance().SetDeviceState(kDeviceStateIdle);
+            });
             return std::string("playing liked tracks in random order");
         });
 
@@ -1073,6 +1079,9 @@ void InitializeMusicTester() {
                        if (!MusicTester::GetInstance().Toggle(error)) {
                            return std::unexpected(error);
                        }
+                       Application::GetInstance().Schedule([]() {
+                           Application::GetInstance().SetDeviceState(kDeviceStateIdle);
+                       });
                        return MusicTester::GetInstance().Status();
                    });
 
