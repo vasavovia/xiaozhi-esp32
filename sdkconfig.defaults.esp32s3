@@ -39,3 +39,9 @@ CONFIG_LV_USE_SNAPSHOT=y
 CONFIG_LV_USE_BUILTIN_MALLOC=y
 # CONFIG_LV_USE_CLIB_MALLOC is not set
 CONFIG_LV_MEM_SIZE_KILOBYTES=1024
+
+# The board's only serial link is the native USB-Serial/JTAG one. With the default UART console
+# the logs were mirrored to USB while stdin stayed on UART0, which is not wired on this panel, so
+# the laptop's commands were read into nothing.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
