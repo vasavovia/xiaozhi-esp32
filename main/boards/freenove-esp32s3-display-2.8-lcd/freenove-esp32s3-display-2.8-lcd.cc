@@ -24,6 +24,7 @@
 #include "esp_lcd_ili9341.h"
 #include "music/music_tester.h"
 #include "face/dashboard.h"
+#include "face/weather.h"
 
 #define TAG "FreenoveESP32S3Display"
 
@@ -162,7 +163,6 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
-            ESP_LOGI(TAG, "BOOT pressed: toggle music");
             std::string error;
             if (!MusicTester::GetInstance().Toggle(error)) {
                 ESP_LOGW(TAG, "Music toggle failed: %s", error.c_str());
@@ -210,6 +210,7 @@ private:
 
     void InitializeTools() {
         InitializeMusicTester();
+        InitializeWeather();
         InitializeDashboard();
     }
 

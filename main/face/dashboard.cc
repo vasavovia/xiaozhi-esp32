@@ -19,6 +19,7 @@
 #include "device_state.h"
 #include "display/lvgl_display/lvgl_theme.h"
 #include "face/face_portrait.h"
+#include "face/weather.h"
 #include "music/music_tester.h"
 
 #define TAG "Dashboard"
@@ -57,9 +58,16 @@ constexpr int kRightW = 158;
 // «Сейчас играет» has the height the wind row used to take, so a long
 // «исполнитель — название» can wrap instead of being cut at the card edge.
 constexpr int kMediaY = 28;
-constexpr int kMediaH = 180;
+constexpr int kMediaH = 106;
+constexpr int kWeatherY = 138;
+constexpr int kWeatherH = 70;
 
 // ---------------------------------------------------------------- state
+struct Digit {
+    lv_obj_t* box = nullptr;
+    lv_obj_t* seg[7] = {};
+};
+
 struct Ui {
     lv_obj_t* root = nullptr;
 
@@ -77,6 +85,10 @@ struct Ui {
     lv_obj_t* header_text = nullptr;
     lv_obj_t* city_text = nullptr;
 
+    Digit tens;
+    Digit units;
+    lv_obj_t* degree = nullptr;
+    lv_obj_t* minus = nullptr;
 
     lv_obj_t* sun = nullptr;
     lv_obj_t* ray[4] = {};
@@ -86,12 +98,13 @@ struct Ui {
     lv_obj_t* fog[3] = {};
     lv_obj_t* bolt[2] = {};
 
+    int last_temp = 1000;
+    int last_code = -1;
     int last_volume = -1;
     int last_rssi = 1000;
     int last_state = -1;
     std::string last_clock;
     std::string last_station;
-    std::string last_city;
     bool title_known = false;
     bool last_playing = false;
     int tick = 0;
@@ -242,11 +255,66 @@ void BuildMedia(lv_obj_t* root) {
     g_ui.last_station.clear();
 }
 
+// ---------------------------------------------------------------- weather card
+void BuildDigit(lv_obj_t* parent, int x, int y, int w, int h, int t, Digit& d) {
+    d.box = Panel(parent, x, y, w, h, kBg, 0, 0, 0);
+    lv_obj_set_style_bg_opa(d.box, LV_OPA_TRANSP, 0);
+
+    d.seg[0] = Rect(d.box, 1, 0, w - 2, t, kCyan, 1);
+    d.seg[1] = Rect(d.box, w - t, 1, t, h / 2 - 1, kCyan, 1);
+    d.seg[2] = Rect(d.box, w - t, h / 2, t, h / 2 - 1, kCyan, 1);
+    d.seg[3] = Rect(d.box, 1, h - t, w - 2, t, kCyan, 1);
+    d.seg[4] = Rect(d.box, 0, h / 2, t, h / 2 - 1, kCyan, 1);
+    d.seg[5] = Rect(d.box, 0, 1, t, h / 2 - 1, kCyan, 1);
+    d.seg[6] = Rect(d.box, 1, h / 2 - t / 2, w - 2, t, kCyan, 1);
+}
+
+void BuildWeatherIcon(lv_obj_t* parent) {
+    const int ix = 110;
+    const int iy = 26;
+
+    g_ui.sun = Ring(parent, ix + 12, iy + 12, 18, kWarm, 2);
+    g_ui.ray[0] = Rect(parent, ix + 19, iy + 2, 3, 7, kWarm, 1);
+    g_ui.ray[1] = Rect(parent, ix + 19, iy + 33, 3, 7, kWarm, 1);
+    g_ui.ray[2] = Rect(parent, ix + 2, iy + 19, 7, 3, kWarm, 1);
+    g_ui.ray[3] = Rect(parent, ix + 33, iy + 19, 7, 3, kWarm, 1);
+
+    g_ui.cloud[0] = Rect(parent, ix + 5, iy + 20, 18, 12, kCyan, 6);
+    g_ui.cloud[1] = Rect(parent, ix + 13, iy + 13, 19, 16, kCyan, 8);
+    g_ui.cloud[2] = Rect(parent, ix + 27, iy + 20, 10, 12, kCyan, 5);
+    g_ui.cloud[3] = Rect(parent, ix + 6, iy + 27, 27, 5, kCyan, 2);
+
+    for (int i = 0; i < 3; ++i) {
+        g_ui.drop[i] = Rect(parent, ix + 10 + i * 8, iy + 31, 2, 7, kBlue, 1);
+        g_ui.flake[i] = Ring(parent, ix + 9 + i * 8, iy + 32, 5, kWhite, 1);
+        g_ui.fog[i] = Rect(parent, ix + 5, iy + 15 + i * 7, 30, 2, kDim, 1);
+    }
+    static const lv_point_precise_t kBolt[] = {{0, 0}, {4, 0}, {1, 7}, {5, 7}, {-1, 18}};
+    g_ui.bolt[0] = Poly(parent, ix + 17, iy + 26, kBolt, 5, kWarm, 2);
+}
+
+void BuildWeather(lv_obj_t* root) {
+    lv_obj_t* card =
+        Panel(root, kRightX, kWeatherY, kRightW, kWeatherH, kCardBg, 8, kCardLine, 1);
+
+    g_ui.city_text = Text(card, 8, 0, 140,
+                          "\xd0\x95\xd0\xba\xd0\xb0\xd1\x82\xd0\xb5\xd1\x80\xd0\xb8\xd0\xbd"
+                          "\xd0\xb1\xd1\x83\xd1\x80\xd0\xb3",
+                          kDim);
+
+    BuildDigit(card, 10, 26, 26, 40, 6, g_ui.tens);
+    BuildDigit(card, 40, 26, 26, 40, 6, g_ui.units);
+    g_ui.degree = Rect(card, 70, 28, 6, 6, kCyan, 3);
+    g_ui.minus = Rect(card, 0, 44, 8, 4, kCyan, 1);
+
+    BuildWeatherIcon(card);
+}
+
 // ---------------------------------------------------------------- bottom strip
 // Seven status lamps rather than buttons: the panel has no touch, so each icon simply lights up
 // while its condition is true and stays dim otherwise.
 constexpr uint32_t kIconOff = 0x24505a;
-constexpr int kIconLamps = 6;
+constexpr int kIconLamps = 7;
 
 lv_obj_t* g_icon_parts[kIconLamps][8];
 int g_icon_part_count[kIconLamps];
@@ -313,7 +381,12 @@ void BuildNavIcon(lv_obj_t* root, int center, int index) {
             IconPart(index, Poly(root, x, y, kPlay, 4, kCyan, 1));
             break;
         }
-        case 4: {  // clock synchronised
+        case 4: {  // weather data
+            IconPart(index, Rect(root, x + 2, y + 8, 11, 5, kCyan, 3));
+            IconPart(index, Rect(root, x + 6, y + 4, 7, 7, kCyan, 4));
+            break;
+        }
+        case 5: {  // clock synchronised
             static const lv_point_precise_t kHour[] = {{8, 5}, {8, 9}};
             static const lv_point_precise_t kMinute[] = {{8, 9}, {12, 11}};
             IconPart(index, Ring(root, x + 2, y + 2, 12, kCyan, 2));
@@ -340,7 +413,115 @@ void BuildNav(lv_obj_t* root) {
         g_icon_part_count[i] = 0;
     }
     for (int i = 0; i < kIconLamps; ++i) {
-        BuildNavIcon(root, 23 + i * 54, i);
+        BuildNavIcon(root, 23 + i * 45, i);
+    }
+}
+
+// ---------------------------------------------------------------- weather drawing
+void HideWeatherIcon() {
+    lv_obj_add_flag(g_ui.sun, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < 4; ++i) {
+        lv_obj_add_flag(g_ui.ray[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(g_ui.cloud[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_add_flag(g_ui.drop[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(g_ui.flake[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(g_ui.fog[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_add_flag(g_ui.bolt[0], LV_OBJ_FLAG_HIDDEN);
+}
+
+void Show(lv_obj_t* o) {
+    if (o) {
+        lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void ApplyWeatherIcon(int code) {
+    HideWeatherIcon();
+    if (code == 0) {
+        Show(g_ui.sun);
+        for (int i = 0; i < 4; ++i) {
+            Show(g_ui.ray[i]);
+        }
+    } else if (code <= 2) {
+        Show(g_ui.sun);
+        Show(g_ui.cloud[1]);
+        Show(g_ui.cloud[3]);
+    } else if (code == 3) {
+        for (int i = 0; i < 4; ++i) {
+            Show(g_ui.cloud[i]);
+        }
+    } else if (code == 45 || code == 48) {
+        for (int i = 0; i < 3; ++i) {
+            Show(g_ui.fog[i]);
+        }
+    } else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
+        for (int i = 0; i < 3; ++i) {
+            Show(g_ui.cloud[i]);
+            Show(g_ui.drop[i]);
+        }
+        Show(g_ui.cloud[3]);
+    } else if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+        for (int i = 0; i < 3; ++i) {
+            Show(g_ui.cloud[i]);
+            Show(g_ui.flake[i]);
+        }
+        Show(g_ui.cloud[3]);
+    } else if (code >= 95) {
+        for (int i = 0; i < 4; ++i) {
+            Show(g_ui.cloud[i]);
+        }
+        Show(g_ui.bolt[0]);
+    } else {
+        for (int i = 0; i < 4; ++i) {
+            Show(g_ui.cloud[i]);
+        }
+    }
+}
+
+void SetDigit(const Digit& d, int value) {
+    static const int kMasks[10] = {63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
+    int mask = (value >= 0 && value <= 9) ? kMasks[value] : kMasks[8];
+    for (int i = 0; i < 7; ++i) {
+        if ((mask >> i) & 1) {
+            Show(d.seg[i]);
+        } else {
+            lv_obj_add_flag(d.seg[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+void ApplyTemperature(int temp) {
+    int value = std::abs(temp);
+    if (value > 99) {
+        value = 99;
+    }
+    bool negative = temp < 0;
+    bool has_tens = value >= 10;
+
+    // one digit is centred in the two-digit field instead of leaving the tens slot empty
+    Show(g_ui.units.box);
+    if (has_tens) {
+        lv_obj_set_x(g_ui.tens.box, 10);
+        Show(g_ui.tens.box);
+        SetDigit(g_ui.tens, value / 10);
+        lv_obj_set_x(g_ui.units.box, 40);
+        lv_obj_set_x(g_ui.degree, 70);
+    } else {
+        lv_obj_add_flag(g_ui.tens.box, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_x(g_ui.units.box, 25);
+        lv_obj_set_x(g_ui.degree, 55);
+    }
+    SetDigit(g_ui.units, value % 10);
+    Show(g_ui.degree);
+
+    if (negative) {
+        lv_obj_set_x(g_ui.minus, has_tens ? 0 : 15);
+        Show(g_ui.minus);
+    } else {
+        lv_obj_add_flag(g_ui.minus, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -392,7 +573,14 @@ void Build() {
     BuildTopBar(g_ui.root);
     BuildPortrait(g_ui.root);
     BuildMedia(g_ui.root);
+    BuildWeather(g_ui.root);
     BuildNav(g_ui.root);
+
+    HideWeatherIcon();
+    lv_obj_add_flag(g_ui.tens.box, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_ui.units.box, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_ui.degree, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(g_ui.minus, LV_OBJ_FLAG_HIDDEN);
 
     g_ui.built = true;
     ESP_LOGI(TAG, "dashboard built");
@@ -495,6 +683,24 @@ void UpdateClock() {
     }
 }
 
+void UpdateWeather() {
+    int temp = 0;
+    int code = -1;
+    float wind = 0.0f;
+    if (!GetWeather(temp, code, wind)) {
+        return;
+    }
+    if (temp != g_ui.last_temp) {
+        g_ui.last_temp = temp;
+        ApplyTemperature(temp);
+        ESP_LOGI(TAG, "weather card: %d C, wmo %d", temp, code);
+    }
+    if (code != g_ui.last_code) {
+        g_ui.last_code = code;
+        ApplyWeatherIcon(code);
+    }
+}
+
 void UpdateMedia() {
     std::string status = MusicTester::GetInstance().Status();
     bool playing = status != "idle";
@@ -563,14 +769,16 @@ void Tick(lv_timer_t*) {
     UpdateSignal();
     UpdateVolume();
     UpdateClock();
+    UpdateWeather();
     UpdateMedia();
 
     SetIconActive(0, state == kDeviceStateIdle);
     SetIconActive(1, g_ui.last_playing);
     SetIconActive(2, g_ui.last_playing && g_ui.title_known);
     SetIconActive(3, g_ui.last_rssi != 0 && g_ui.last_rssi != 1000);
-    SetIconActive(4, !g_ui.last_clock.empty() && g_ui.last_clock != "--:--");
-    SetIconActive(5, g_ui.last_volume > 0);
+    SetIconActive(4, g_ui.last_code >= 0);
+    SetIconActive(5, !g_ui.last_clock.empty() && g_ui.last_clock != "--:--");
+    SetIconActive(6, g_ui.last_volume > 0);
 
     // the portrait is a short loop of stills cut from the clip; two swaps a second is enough
     // and each swap costs a 46 KB redraw, which the board feels while decoding music
