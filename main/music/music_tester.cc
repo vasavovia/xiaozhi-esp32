@@ -557,9 +557,19 @@ std::string Id3ToUtf8(const uint8_t* data, size_t length) {
     return out;
 }
 
-size_t Id3Size(const uint8_t* p) {
+size_t Id3SyncSafe(const uint8_t* p) {
     return (static_cast<size_t>(p[0] & 0x7F) << 21) | (static_cast<size_t>(p[1] & 0x7F) << 14) |
            (static_cast<size_t>(p[2] & 0x7F) << 7) | static_cast<size_t>(p[3] & 0x7F);
+}
+
+// v2.4 made frame sizes syncsafe; v2.3 and older keep a plain 32-bit big-endian number. Reading
+// a v2.3 tag as syncsafe walked into the wrong offsets and every title came out empty.
+size_t Id3FrameSize(const uint8_t* p, uint8_t major) {
+    if (major >= 4) {
+        return Id3SyncSafe(p);
+    }
+    return (static_cast<size_t>(p[0]) << 24) | (static_cast<size_t>(p[1]) << 16) |
+           (static_cast<size_t>(p[2]) << 8) | static_cast<size_t>(p[3]);
 }
 
 void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
@@ -719,7 +729,8 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
 
         if (!id3_checked) {
             if (length >= 10 && std::memcmp(input.data(), "ID3", 3) == 0) {
-                size_t tag_size = Id3Size(input.data() + 6);
+                uint8_t major = input[3];
+                size_t tag_size = Id3SyncSafe(input.data() + 6);
                 size_t total = 10 + tag_size;
 
                 std::string artist;
@@ -729,7 +740,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
                     if (input[pos] == 0) {
                         break;
                     }
-                    size_t frame_size = Id3Size(input.data() + pos + 4);
+                    size_t frame_size = Id3FrameSize(input.data() + pos + 4, major);
                     if (frame_size == 0 || pos + 10 + frame_size > length) {
                         break;
                     }
