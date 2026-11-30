@@ -95,7 +95,8 @@ std::string CurrentIp() {
 }
 
 // Fills latitude/longitude and the city name from the public address.
-bool DetectLocation(double& latitude, double& longitude, std::string& city) {
+bool DetectLocation(double& latitude, double& longitude, std::string& city,
+                    std::string& public_ip) {
     std::string body = HttpGet(kGeoUrl, 15000);
     cJSON* root = Parse(body);
     if (root == nullptr) {
@@ -105,6 +106,10 @@ bool DetectLocation(double& latitude, double& longitude, std::string& city) {
 
     const cJSON* loc = cJSON_GetObjectItem(root, "loc");
     const cJSON* name = cJSON_GetObjectItem(root, "city");
+    const cJSON* address = cJSON_GetObjectItem(root, "ip");
+    if (cJSON_IsString(address) && address->valuestring != nullptr) {
+        public_ip = address->valuestring;
+    }
     bool ok = false;
     if (cJSON_IsString(loc) && loc->valuestring != nullptr) {
         double lat = 0.0;
@@ -157,48 +162,51 @@ bool FetchWeather(double latitude, double longitude) {
     return ok;
 }
 
-bool Refresh() {
-    double latitude = 56.8389;
-    double longitude = 60.6057;
-    std::string city;
-
-    if (!DetectLocation(latitude, longitude, city)) {
-        // keep the last known city, and fall back to the coordinates that worked before
-        std::lock_guard<std::mutex> lock(g_city_mutex);
-        city = g_city;
-    }
-    if (!city.empty()) {
-        std::lock_guard<std::mutex> lock(g_city_mutex);
-        g_city = city;
-    }
-    return FetchWeather(latitude, longitude);
-}
 
 void WeatherTask(void*) {
-    std::string last_ip;
+    // The local address proved unreliable to read, and it is not what matters anyway: the public
+    // address is what decides the place. It is checked every five minutes, and the forecast is
+    // fetched when it changes (a new network) or when the hour is up.
+    std::string last_public_ip;
     int64_t next_fetch_us = 0;
-    bool reported = false;
+    double latitude = 56.8389;
+    double longitude = 60.6057;
+
     ESP_LOGI(TAG, "weather task started");
+    vTaskDelay(pdMS_TO_TICKS(5000));
 
     while (true) {
-        std::string ip = CurrentIp();
         int64_t now = esp_timer_get_time();
-        if (!reported && !ip.empty()) {
-            reported = true;
-            ESP_LOGI(TAG, "first address %s", ip.c_str());
+        std::string public_ip;
+        std::string city;
+        double lat = latitude;
+        double lon = longitude;
+
+        bool located = DetectLocation(lat, lon, city, public_ip);
+        bool new_network = located && !public_ip.empty() && public_ip != last_public_ip;
+        bool hour_up = now >= next_fetch_us;
+
+        if (located) {
+            latitude = lat;
+            longitude = lon;
+            last_public_ip = public_ip;
+            if (!city.empty()) {
+                std::lock_guard<std::mutex> lock(g_city_mutex);
+                g_city = city;
+            }
         }
 
-        // a new address means a new place: refresh at once instead of waiting for the hour
-        bool address_changed = !ip.empty() && ip != last_ip;
-        if (!ip.empty() && (address_changed || now >= next_fetch_us)) {
-            ESP_LOGI(TAG, "refreshing for %s", ip.c_str());
-            bool ok = Refresh();
+        if (located && (new_network || hour_up || !g_ready)) {
+            ESP_LOGI(TAG, "refresh for %s (%s)", city.c_str(), public_ip.c_str());
+            bool ok = FetchWeather(latitude, longitude);
             ESP_LOGI(TAG, "refresh %s", ok ? "ok" : "failed");
-            last_ip = ip;
             next_fetch_us = now + (ok ? kHourUs : kRetryUs);
+        } else if (!located) {
+            next_fetch_us = now + kGeoRetryUs;
         }
 
-        vTaskDelay(pdMS_TO_TICKS(20000));
+        // five minutes: cheap enough for the free location service, quick enough to notice a new network
+        vTaskDelay(pdMS_TO_TICKS(5 * 60 * 1000));
     }
 }
 
