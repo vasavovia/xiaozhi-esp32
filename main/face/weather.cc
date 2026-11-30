@@ -177,15 +177,23 @@ bool Refresh() {
 void WeatherTask(void*) {
     std::string last_ip;
     int64_t next_fetch_us = 0;
+    bool reported = false;
+    ESP_LOGI(TAG, "weather task started");
 
     while (true) {
         std::string ip = CurrentIp();
         int64_t now = esp_timer_get_time();
+        if (!reported && !ip.empty()) {
+            reported = true;
+            ESP_LOGI(TAG, "first address %s", ip.c_str());
+        }
 
         // a new address means a new place: refresh at once instead of waiting for the hour
         bool address_changed = !ip.empty() && ip != last_ip;
         if (!ip.empty() && (address_changed || now >= next_fetch_us)) {
+            ESP_LOGI(TAG, "refreshing for %s", ip.c_str());
             bool ok = Refresh();
+            ESP_LOGI(TAG, "refresh %s", ok ? "ok" : "failed");
             last_ip = ip;
             next_fetch_us = now + (ok ? kHourUs : kRetryUs);
         }
