@@ -165,8 +165,8 @@ bool FetchWeather(double latitude, double longitude) {
 
 void WeatherTask(void*) {
     // The local address proved unreliable to read, and it is not what matters anyway: the public
-    // address is what decides the place. It is checked every five minutes, and the forecast is
-    // fetched when it changes (a new network) or when the hour is up.
+    // address is what decides the place. It is checked once an hour, and the forecast is
+    // fetched then, or at once if the address has changed (a new network).
     std::string last_public_ip;
     int64_t next_fetch_us = 0;
     double latitude = 56.8389;
@@ -203,8 +203,8 @@ void WeatherTask(void*) {
             next_fetch_us = now + (ok ? kHourUs : kRetryUs);
         }
 
-        // five minutes: cheap enough for the free location service, quick enough to notice a new network
-        vTaskDelay(pdMS_TO_TICKS(5 * 60 * 1000));
+        // hourly is all the weather needs, and the same check notices a new network
+        vTaskDelay(pdMS_TO_TICKS(60 * 60 * 1000));
     }
 }
 
