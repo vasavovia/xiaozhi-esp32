@@ -793,6 +793,7 @@ void PanelCommand(const char* text) {
     std::string command(text);
     std::string error;
     if (command == "toggle") {
+        ESP_LOGI(PANEL_TAG, "toggle from usb command");
         bool ok = MusicTester::GetInstance().Toggle(error);
         ESP_LOGI(PANEL_TAG, "toggle %s", ok ? "ok" : error.c_str());
     } else if (command == "play") {
@@ -918,6 +919,7 @@ esp_err_t StateHandler(httpd_req_t* req) {
 }
 
 esp_err_t ToggleHandler(httpd_req_t* req) {
+    ESP_LOGI("PANEL", "toggle from http");
     std::string error;
     bool ok = MusicTester::GetInstance().Toggle(error);
     httpd_resp_set_type(req, "text/plain");
@@ -1075,6 +1077,7 @@ void InitializeMusicTester() {
     server.AddTool("self.music.toggle", "Start or stop the music: stops it if the wave is playing, "
                                        "otherwise starts «Моя волна».",
                    PropertyList(), [](const PropertyList&) -> ToolResult {
+                       ESP_LOGI("PANEL", "toggle from voice tool");
                        std::string error;
                        if (!MusicTester::GetInstance().Toggle(error)) {
                            return std::unexpected(error);

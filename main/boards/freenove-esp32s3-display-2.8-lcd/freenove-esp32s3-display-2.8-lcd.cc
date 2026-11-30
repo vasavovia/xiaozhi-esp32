@@ -163,6 +163,7 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
+            ESP_LOGI(TAG, "BOOT pressed: toggle music");
             std::string error;
             if (!MusicTester::GetInstance().Toggle(error)) {
                 ESP_LOGW(TAG, "Music toggle failed: %s", error.c_str());
