@@ -77,8 +77,6 @@ struct Ui {
     lv_obj_t* header_text = nullptr;
     lv_obj_t* city_text = nullptr;
 
-    lv_obj_t* degree = nullptr;
-    lv_obj_t* minus = nullptr;
 
     lv_obj_t* sun = nullptr;
     lv_obj_t* ray[4] = {};
@@ -395,11 +393,6 @@ void Build() {
     BuildPortrait(g_ui.root);
     BuildMedia(g_ui.root);
     BuildNav(g_ui.root);
-
-    lv_obj_add_flag(g_ui.tens.box, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(g_ui.units.box, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(g_ui.degree, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(g_ui.minus, LV_OBJ_FLAG_HIDDEN);
 
     g_ui.built = true;
     ESP_LOGI(TAG, "dashboard built");
