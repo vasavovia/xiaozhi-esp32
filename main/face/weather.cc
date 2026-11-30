@@ -201,8 +201,6 @@ void WeatherTask(void*) {
             bool ok = FetchWeather(latitude, longitude);
             ESP_LOGI(TAG, "refresh %s", ok ? "ok" : "failed");
             next_fetch_us = now + (ok ? kHourUs : kRetryUs);
-        } else if (!located) {
-            next_fetch_us = now + kGeoRetryUs;
         }
 
         // five minutes: cheap enough for the free location service, quick enough to notice a new network
