@@ -1,11 +1,14 @@
 #include "weather.h"
 
 #include <cmath>
+#include <cstdio>
+#include <mutex>
 #include <string>
 
 #include <cJSON.h>
 #include <esp_log.h>
 #include <esp_netif.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -15,62 +18,128 @@
 
 namespace {
 
-// Yekaterinburg: current temperature, WMO weather code and wind speed. open-meteo answers in
-// km/h unless asked otherwise, and the card is labelled in m/s.
-constexpr const char* kUrl =
-    "https://api.open-meteo.com/v1/forecast?latitude=56.8389&longitude=60.6057"
-    "&current=temperature_2m,weather_code,wind_speed_10m"
-    "&wind_speed_unit=ms&timezone=Asia%2FYekaterinburg";
+// Keyless: ipinfo.io answers {"city":"Yekaterinburg","loc":"56.8389,60.6057",...} for the
+// address the router presents, and open-meteo then takes those coordinates directly.
+constexpr const char* kGeoUrl = "https://ipinfo.io/json";
+constexpr const char* kForecastPrefix = "https://api.open-meteo.com/v1/forecast?";
+constexpr const char* kForecastArgs =
+    "&current=temperature_2m,weather_code,wind_speed_10m&wind_speed_unit=ms&timezone=auto";
 
-constexpr TickType_t kHour = pdMS_TO_TICKS(3600 * 1000);
-constexpr TickType_t kRetry = pdMS_TO_TICKS(5 * 60 * 1000);
+constexpr int64_t kHourUs = 3600LL * 1000 * 1000;
+constexpr int64_t kRetryUs = 5LL * 60 * 1000 * 1000;
 
 volatile int g_temp = 0;
 volatile int g_code = -1;
 volatile int g_wind10 = 0;
 volatile bool g_ready = false;
 
-bool Fetch() {
+std::mutex g_city_mutex;
+std::string g_city;
+
+std::string HttpGet(const std::string& url, int timeout_ms) {
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(3);
     if (!http) {
-        return false;
+        return std::string();
     }
-    http->SetTimeout(15000);
+    http->SetTimeout(timeout_ms);
     http->SetHeader("Accept", "application/json");
     http->SetHeader("Accept-Encoding", "identity");
+    http->SetHeader("User-Agent", "xiaozhi-esp32");
 
-    auto opened = http->Open("GET", kUrl);
+    auto opened = http->Open("GET", url);
     if (!opened) {
         ESP_LOGW(TAG, "open failed: %s", opened.error().ToString().c_str());
         http->Close();
-        return false;
+        return std::string();
     }
     auto status = http->GetStatusCode();
     if (!status || *status < 200 || *status >= 300) {
-        ESP_LOGW(TAG, "http status %d", status ? *status : -1);
+        ESP_LOGW(TAG, "http status %d for %s", status ? *status : -1, url.c_str());
         http->Close();
-        return false;
+        return std::string();
     }
 
     std::string body;
     char buffer[512];
-    while (true) {
+    while (body.size() < 8192) {
         auto read = http->Read(buffer, sizeof(buffer));
         if (!read || *read == 0) {
             break;
         }
         body.append(buffer, *read);
-        if (body.size() > 4096) {
-            break;
-        }
     }
     http->Close();
+    return body;
+}
 
-    cJSON* root = cJSON_ParseWithLength(body.c_str(), body.size());
+// A padded address, so a short body can be parsed by the length-taking parser.
+cJSON* Parse(const std::string& body) {
+    if (body.empty()) {
+        return nullptr;
+    }
+    return cJSON_ParseWithLength(body.c_str(), body.size());
+}
+
+std::string CurrentIp() {
+    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (netif == nullptr) {
+        return std::string();
+    }
+    esp_netif_ip_info_t info = {};
+    if (esp_netif_get_ip_info(netif, &info) != ESP_OK || info.ip.addr == 0) {
+        return std::string();
+    }
+    char buffer[20];
+    snprintf(buffer, sizeof(buffer), IPSTR, IP2STR(&info.ip));
+    return std::string(buffer);
+}
+
+// Fills latitude/longitude and the city name from the public address.
+bool DetectLocation(double& latitude, double& longitude, std::string& city) {
+    std::string body = HttpGet(kGeoUrl, 15000);
+    cJSON* root = Parse(body);
     if (root == nullptr) {
-        ESP_LOGW(TAG, "bad json");
+        ESP_LOGW(TAG, "location: no answer");
         return false;
     }
+
+    const cJSON* loc = cJSON_GetObjectItem(root, "loc");
+    const cJSON* name = cJSON_GetObjectItem(root, "city");
+    bool ok = false;
+    if (cJSON_IsString(loc) && loc->valuestring != nullptr) {
+        double lat = 0.0;
+        double lon = 0.0;
+        if (sscanf(loc->valuestring, "%lf,%lf", &lat, &lon) == 2) {
+            latitude = lat;
+            longitude = lon;
+            ok = true;
+        }
+    }
+    if (cJSON_IsString(name) && name->valuestring != nullptr) {
+        city = name->valuestring;
+    }
+    cJSON_Delete(root);
+
+    if (ok) {
+        ESP_LOGI(TAG, "location: %s (%.4f, %.4f)", city.c_str(), latitude, longitude);
+    } else {
+        ESP_LOGW(TAG, "location: no coordinates in the answer");
+    }
+    return ok;
+}
+
+bool FetchWeather(double latitude, double longitude) {
+    char url[256];
+    snprintf(url, sizeof(url), "%slatitude=%.4f&longitude=%.4f%s", kForecastPrefix, latitude,
+             longitude, kForecastArgs);
+
+    std::string body = HttpGet(url, 15000);
+    cJSON* root = Parse(body);
+    if (root == nullptr) {
+        ESP_LOGW(TAG, "forecast: bad json");
+        return false;
+    }
+
     const cJSON* current = cJSON_GetObjectItem(root, "current");
     const cJSON* temp = cJSON_GetObjectItem(current, "temperature_2m");
     const cJSON* code = cJSON_GetObjectItem(current, "weather_code");
@@ -82,33 +151,46 @@ bool Fetch() {
         g_wind10 = cJSON_IsNumber(wind) ? static_cast<int>(std::lround(wind->valuedouble * 10.0))
                                         : 0;
         g_ready = true;
-        ESP_LOGI(TAG, "Yekaterinburg %d C, wmo %d, wind %d.%d m/s", g_temp, g_code, g_wind10 / 10,
-                 g_wind10 % 10);
+        ESP_LOGI(TAG, "%d C, wmo %d, wind %d.%d m/s", g_temp, g_code, g_wind10 / 10, g_wind10 % 10);
     }
     cJSON_Delete(root);
     return ok;
 }
 
-void WeatherTask(void*) {
-    for (int attempt = 0; attempt < 90; attempt++) {
-        esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-        esp_netif_ip_info_t info = {};
-        if (netif != nullptr && esp_netif_get_ip_info(netif, &info) == ESP_OK &&
-            info.ip.addr != 0) {
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(2000));
+bool Refresh() {
+    double latitude = 56.8389;
+    double longitude = 60.6057;
+    std::string city;
+
+    if (!DetectLocation(latitude, longitude, city)) {
+        // keep the last known city, and fall back to the coordinates that worked before
+        std::lock_guard<std::mutex> lock(g_city_mutex);
+        city = g_city;
     }
+    if (!city.empty()) {
+        std::lock_guard<std::mutex> lock(g_city_mutex);
+        g_city = city;
+    }
+    return FetchWeather(latitude, longitude);
+}
+
+void WeatherTask(void*) {
+    std::string last_ip;
+    int64_t next_fetch_us = 0;
 
     while (true) {
-        bool ok = false;
-        for (int attempt = 0; attempt < 3 && !ok; attempt++) {
-            ok = Fetch();
-            if (!ok) {
-                vTaskDelay(pdMS_TO_TICKS(20000));
-            }
+        std::string ip = CurrentIp();
+        int64_t now = esp_timer_get_time();
+
+        // a new address means a new place: refresh at once instead of waiting for the hour
+        bool address_changed = !ip.empty() && ip != last_ip;
+        if (!ip.empty() && (address_changed || now >= next_fetch_us)) {
+            bool ok = Refresh();
+            last_ip = ip;
+            next_fetch_us = now + (ok ? kHourUs : kRetryUs);
         }
-        vTaskDelay(ok ? kHour : kRetry);
+
+        vTaskDelay(pdMS_TO_TICKS(20000));
     }
 }
 
@@ -122,6 +204,11 @@ bool GetWeather(int& temp_c, int& wmo_code, float& wind_mps) {
     wmo_code = g_code;
     wind_mps = static_cast<float>(g_wind10) / 10.0f;
     return true;
+}
+
+std::string GetWeatherCity() {
+    std::lock_guard<std::mutex> lock(g_city_mutex);
+    return g_city;
 }
 
 void InitializeWeather() {

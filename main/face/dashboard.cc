@@ -105,6 +105,7 @@ struct Ui {
     int last_state = -1;
     std::string last_clock;
     std::string last_station;
+    std::string last_city;
     bool title_known = false;
     bool last_playing = false;
     int tick = 0;
@@ -297,10 +298,7 @@ void BuildWeather(lv_obj_t* root) {
     lv_obj_t* card =
         Panel(root, kRightX, kWeatherY, kRightW, kWeatherH, kCardBg, 8, kCardLine, 1);
 
-    g_ui.city_text = Text(card, 8, 0, 140,
-                          "\xd0\x95\xd0\xba\xd0\xb0\xd1\x82\xd0\xb5\xd1\x80\xd0\xb8\xd0\xbd"
-                          "\xd0\xb1\xd1\x83\xd1\x80\xd0\xb3",
-                          kDim);
+    g_ui.city_text = Text(card, 8, 0, 140, "-", kDim);
 
     BuildDigit(card, 10, 26, 26, 40, 6, g_ui.tens);
     BuildDigit(card, 40, 26, 26, 40, 6, g_ui.units);
@@ -698,6 +696,12 @@ void UpdateWeather() {
     if (code != g_ui.last_code) {
         g_ui.last_code = code;
         ApplyWeatherIcon(code);
+    }
+
+    std::string city = GetWeatherCity();
+    if (!city.empty() && city != g_ui.last_city) {
+        g_ui.last_city = city;
+        lv_label_set_text(g_ui.city_text, city.c_str());
     }
 }
 
