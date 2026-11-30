@@ -485,12 +485,6 @@ void MusicTester::PlayShuffledLikes(YandexMusic& client) {
                 break;
             }
 
-            std::string title;
-            std::string info_error;
-            if (client.FetchTrackInfo(id, title, info_error)) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                current_title_ = title;
-            }
 
             std::string stream_url;
             std::string stream_codec;
@@ -498,7 +492,7 @@ void MusicTester::PlayShuffledLikes(YandexMusic& client) {
                 ESP_LOGW(TAG, "Skip %s: %s", id.c_str(), error.c_str());
                 continue;
             }
-            ESP_LOGI(TAG, "Liked track: %s", title.empty() ? id.c_str() : title.c_str());
+            ESP_LOGI(TAG, "Liked track: %s", id.c_str());
             last_played = id;
             StreamOne(stream_url, stream_codec);
         }
@@ -509,6 +503,63 @@ void MusicTester::PlayShuffledLikes(YandexMusic& client) {
 
     std::lock_guard<std::mutex> lock(mutex_);
     current_title_.clear();
+}
+
+
+// The stream already carries the artist and the title in its ID3v2 tag, so asking Yandex for
+// them was a whole extra HTTPS round trip between two tracks — about a second of silence.
+std::string Id3ToUtf8(const uint8_t* data, size_t length) {
+    if (length == 0) {
+        return std::string();
+    }
+    uint8_t encoding = data[0];
+    const uint8_t* body = data + 1;
+    size_t size = length - 1;
+    std::string out;
+
+    if (encoding == 1 || encoding == 2) {  // UTF-16 with a byte-order mark
+        bool big_endian = size >= 2 && body[0] == 0xFE && body[1] == 0xFF;
+        size_t start = (size >= 2 && ((body[0] == 0xFF && body[1] == 0xFE) ||
+                                      (body[0] == 0xFE && body[1] == 0xFF)))
+                           ? 2
+                           : 0;
+        for (size_t i = start; i + 1 < size; i += 2) {
+            uint32_t code = big_endian ? (body[i] << 8 | body[i + 1]) : (body[i + 1] << 8 | body[i]);
+            if (code == 0) {
+                break;
+            }
+            if (code < 0x80) {
+                out.push_back(static_cast<char>(code));
+            } else if (code < 0x800) {
+                out.push_back(static_cast<char>(0xC0 | (code >> 6)));
+                out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+            } else {
+                out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+                out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+                out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+            }
+        }
+    } else if (encoding == 3) {  // already UTF-8
+        for (size_t i = 0; i < size && body[i] != 0; ++i) {
+            out.push_back(static_cast<char>(body[i]));
+        }
+    } else {  // ISO-8859-1
+        for (size_t i = 0; i < size && body[i] != 0; ++i) {
+            uint8_t byte = body[i];
+            if (byte < 0x80) {
+                out.push_back(static_cast<char>(byte));
+            } else {
+                out.push_back(static_cast<char>(0xC0 | (byte >> 6)));
+                out.push_back(static_cast<char>(0x80 | (byte & 0x3F)));
+            }
+        }
+    }
+    return out;
+}
+
+size_t Id3Size(const uint8_t* p) {
+    return (static_cast<size_t>(p[0] & 0x7F) << 21) | (static_cast<size_t>(p[1] & 0x7F) << 14) |
+           (static_cast<size_t>(p[2] & 0x7F) << 7) | static_cast<size_t>(p[3] & 0x7F);
 }
 
 void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
@@ -668,10 +719,34 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
 
         if (!id3_checked) {
             if (length >= 10 && std::memcmp(input.data(), "ID3", 3) == 0) {
-                size_t tag_size = ((input[6] & 0x7f) << 21) | ((input[7] & 0x7f) << 14) |
-                                  ((input[8] & 0x7f) << 7) | (input[9] & 0x7f);
+                size_t tag_size = Id3Size(input.data() + 6);
                 size_t total = 10 + tag_size;
-                ESP_LOGI(TAG, "Skipping ID3v2 tag, %u bytes", static_cast<unsigned>(total));
+
+                std::string artist;
+                std::string title;
+                size_t pos = 10;
+                while (pos + 10 <= length && pos < total) {
+                    if (input[pos] == 0) {
+                        break;
+                    }
+                    size_t frame_size = Id3Size(input.data() + pos + 4);
+                    if (frame_size == 0 || pos + 10 + frame_size > length) {
+                        break;
+                    }
+                    const uint8_t* body = input.data() + pos + 10;
+                    if (std::memcmp(input.data() + pos, "TIT2", 4) == 0) {
+                        title = Id3ToUtf8(body, frame_size);
+                    } else if (std::memcmp(input.data() + pos, "TPE1", 4) == 0) {
+                        artist = Id3ToUtf8(body, frame_size);
+                    }
+                    pos += 10 + frame_size;
+                }
+                if (!title.empty()) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    current_title_ = artist.empty() ? title : artist + " - " + title;
+                }
+                ESP_LOGI(TAG, "ID3 tag %u bytes, title «%s»", static_cast<unsigned>(total),
+                         title.c_str());
                 offset = std::min(total, length);
             }
             id3_checked = true;

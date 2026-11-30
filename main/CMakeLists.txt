@@ -44,7 +44,6 @@ set(SOURCES "audio/audio_codec.cc"
             "music/yandex_music.cc"
             "face/dashboard.cc"
             "face/face_portrait.c"
-            "face/weather.cc"
             "main.cc"
             )
 
