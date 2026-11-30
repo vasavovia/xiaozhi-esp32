@@ -58,7 +58,7 @@ constexpr int kRightW = 158;
 // «Сейчас играет» has the height the wind row used to take, so a long
 // «исполнитель — название» can wrap instead of being cut at the card edge.
 constexpr int kMediaY = 28;
-constexpr int kMediaH = 106;
+constexpr int kMediaH = 180;
 constexpr int kWeatherY = 138;
 constexpr int kWeatherH = 70;
 
@@ -297,6 +297,8 @@ void BuildWeatherIcon(lv_obj_t* parent) {
 void BuildWeather(lv_obj_t* root) {
     lv_obj_t* card =
         Panel(root, kRightX, kWeatherY, kRightW, kWeatherH, kCardBg, 8, kCardLine, 1);
+    // the card is no longer shown: «Сейчас играет» uses the whole column
+    lv_obj_add_flag(card, LV_OBJ_FLAG_HIDDEN);
 
     g_ui.city_text = Text(card, 8, 0, 140, "-", kDim);
 
