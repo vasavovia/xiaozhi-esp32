@@ -479,9 +479,12 @@ void Application::CheckAssetsVersion() {
 }
 
 void Application::CheckNewVersion() {
-    const int MAX_RETRY = 10;
+    // Ten retries with a doubling delay kept the screen on «Проверка новой версии...» for up to
+    // an hour and a half when the update server was unreachable, which reads as a dead board.
+    // Three short attempts are enough: without the server the device simply starts.
+    const int MAX_RETRY = 3;
     int retry_count = 0;
-    int retry_delay = 10;  // Initial retry delay in seconds
+    int retry_delay = 5;  // Initial retry delay in seconds
 
     auto& board = Board::GetInstance();
     while (true) {
@@ -523,11 +526,11 @@ void Application::CheckNewVersion() {
                     break;
                 }
             }
-            retry_delay *= 2;  // Double the retry delay
+            retry_delay = retry_delay < 10 ? retry_delay * 2 : 10;
             continue;
         }
         retry_count = 0;
-        retry_delay = 10;  // Reset retry delay
+        retry_delay = 5;  // Reset retry delay
 
         if (ota_->HasNewVersion()) {
             if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
