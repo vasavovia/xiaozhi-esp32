@@ -18,8 +18,9 @@ CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=16
 # The default 5760-byte TCP window caps a single stream at window/RTT: measured 2026-12-01,
 # the board pulled 1 KB/s from mds.storage.yandex.net where the same URL gave 700 KB/s on the
 # laptop, because the window closed after one 16 KB read and the server waited for the round trip.
-# 32 KB starved the internal heap and LVGL tripped the task watchdog, so 16 KB is the compromise.
-CONFIG_LWIP_TCP_WND_DEFAULT=16384
+# 16 KB lifted it to ~22 KB/s while 192 kbps needs 24, so 20 KB. 32 KB starved the internal heap
+# and LVGL tripped the task watchdog.
+CONFIG_LWIP_TCP_WND_DEFAULT=20480
 
 CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
 
