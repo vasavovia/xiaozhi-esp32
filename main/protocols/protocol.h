@@ -13,9 +13,6 @@ struct AudioStreamPacket {
     uint32_t timestamp = 0;
     uint32_t playback_id = 0;
     uint32_t media_position_ms = 0;
-    // The assistant's speech arrives from the server here; music and notification sounds come
-    // from this device. Only the former gets the extra gain on the way to the codec.
-    bool is_voice = false;
     std::vector<uint8_t> payload;
 };
 
