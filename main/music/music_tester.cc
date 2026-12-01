@@ -647,10 +647,10 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     // at 192 kbps, so nothing is sent to the speaker until a few seconds are in hand; after that
     // the buffer is kept at this level and only refilled as it drains.
     std::deque<std::vector<uint8_t>> queued;
-    // 5 s: the link to Yandex runs close to real time, and the buffer has to cover the dips
-    // while the stream is reopened.
-    constexpr size_t kStartPackets = 83;  // 5 s of 60 ms frames before the first sound
-    constexpr size_t kKeepPackets = 83;   // and the same cushion while playing
+    // 4 s, not 2: the link to Yandex stalls for a second or two and the buffer has to play
+    // through the gap while the stream is reopened.
+    constexpr size_t kStartPackets = 66;  // 4 s of 60 ms frames before the first sound
+    constexpr size_t kKeepPackets = 66;   // and the same cushion while playing
     bool output_started = false;
     bool stream_ended = false;
 
