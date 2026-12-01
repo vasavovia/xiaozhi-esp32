@@ -648,9 +648,6 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     constexpr size_t kKeepPackets = 33;   // and the same cushion while playing
     bool output_started = false;
     bool stream_ended = false;
-    int64_t starve_start_us = 0;
-    int underrun_count = 0;
-    int64_t underrun_total_ms = 0;
 
     audio.ResetDecoder();
 
@@ -696,24 +693,6 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
                 break;
             }
             continue;
-        }
-
-        // A hole in the music shows up here as an empty speaker queue while the track is playing:
-        // it means this loop had nothing to hand over. Logged with its length so a dropout in the
-        // room recording can be matched against the moment it happened.
-        const int64_t now_us = esp_timer_get_time();
-        if (output_started && queued.empty()) {
-            if (starve_start_us == 0) {
-                starve_start_us = now_us;
-            }
-        } else if (starve_start_us != 0) {
-            const int64_t starved_us = now_us - starve_start_us;
-            if (starved_us > 80000) {
-                ESP_LOGW(TAG, "Underrun: %.0f ms without audio", starved_us / 1000.0);
-                underrun_count++;
-                underrun_total_ms += starved_us / 1000;
-            }
-            starve_start_us = 0;
         }
 
         auto read = http->Read(reinterpret_cast<char*>(input.data()), input.size());
@@ -849,11 +828,6 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
                      static_cast<unsigned>(pending.size()));
             pending.clear();
         }
-    }
-
-    if (underrun_count > 0) {
-        ESP_LOGW(TAG, "Track had %d underruns, %.0f ms in total", underrun_count,
-                 static_cast<double>(underrun_total_ms));
     }
 
     esp_opus_enc_close(encoder);
