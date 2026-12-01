@@ -556,7 +556,10 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     int64_t received = 0;   // body bytes consumed so far — the resume point
     size_t skip_bytes = 0;  // dropped when the server ignores Range and rewinds to the start
     int reconnects = 0;
-    constexpr int kMaxReconnects = 3;
+    // The link to Yandex stalls for whole seconds, so keep reconnecting for about a minute
+    // before giving the track up: the user hears a pause, not a jump to another song.
+    constexpr int kMaxReconnects = 30;
+    constexpr int kResumeDelayMs = 2000;
     bool resumed_from_start = false;
 
     auto open_stream = [&](int64_t from) -> std::unique_ptr<Http> {
@@ -644,8 +647,10 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     // at 192 kbps, so nothing is sent to the speaker until a few seconds are in hand; after that
     // the buffer is kept at this level and only refilled as it drains.
     std::deque<std::vector<uint8_t>> queued;
-    constexpr size_t kStartPackets = 33;  // 2 s of 60 ms frames before the first sound
-    constexpr size_t kKeepPackets = 33;   // and the same cushion while playing
+    // 4 s, not 2: the link to Yandex stalls for a second or two and the buffer has to play
+    // through the gap while the stream is reopened.
+    constexpr size_t kStartPackets = 66;  // 4 s of 60 ms frames before the first sound
+    constexpr size_t kKeepPackets = 66;   // and the same cushion while playing
     bool output_started = false;
     bool stream_ended = false;
 
@@ -705,12 +710,18 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
                 if (resumed) {
                     http = std::move(resumed);
                     skip_bytes = resumed_from_start ? static_cast<size_t>(received) : 0;
-                    ESP_LOGW(TAG, "Resuming at %lld bytes, attempt %d", 
+                    ESP_LOGW(TAG, "Resuming at %lld bytes, attempt %d",
                              static_cast<long long>(received), reconnects);
                     continue;
                 }
-                ESP_LOGW(TAG, "Resume failed, ending the track");
+                // The server or the link is still down. Hold the track instead of skipping it:
+                // the jitter buffer plays through the pause, and the reconnect lands mid-song.
+                ESP_LOGW(TAG, "Resume failed, attempt %d, retrying in %d ms", reconnects,
+                         kResumeDelayMs);
+                vTaskDelay(pdMS_TO_TICKS(kResumeDelayMs));
+                continue;
             }
+            ESP_LOGW(TAG, "Giving up on this track after %d attempts", reconnects);
             stream_ended = true;
             continue;
         }
