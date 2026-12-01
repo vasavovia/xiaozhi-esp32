@@ -348,10 +348,28 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
+        // A dropout on the speaker is either a gap between packets (the decoder fell behind) or a
+        // slow write into I2S. Both are invisible from the network side, so time them here.
+        const auto output_start = std::chrono::steady_clock::now();
+        if (last_output_time_.time_since_epoch().count() != 0) {
+            const auto gap = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 output_start - last_output_time_)
+                                 .count();
+            if (gap > 80) {
+                ESP_LOGW(TAG, "Audio gap: %lld ms between packets", static_cast<long long>(gap));
+            }
+        }
         codec_->OutputData(task.pcm);
+        const auto output_end = std::chrono::steady_clock::now();
+        const auto write_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(output_end - output_start)
+                .count();
+        if (write_ms > 60) {
+            ESP_LOGW(TAG, "OutputData took %lld ms", static_cast<long long>(write_ms));
+        }
 
         /* Update the last output time */
-        last_output_time_ = std::chrono::steady_clock::now();
+        last_output_time_ = output_end;
         debug_statistics_.playback_count++;
 
         bool notify_drained = false;
