@@ -10,17 +10,20 @@ CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=102400
 CONFIG_SPIRAM_MEMTEST=n
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=3
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=6
-CONFIG_ESP_WIFI_RX_BA_WIN=3
-CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=16
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
+CONFIG_ESP_WIFI_RX_BA_WIN=16
+CONFIG_ESP_WIFI_TX_BA_WIN=16
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=32
 
 # The default 5760-byte TCP window caps a single stream at window/RTT: measured 2026-12-01,
 # the board pulled 1 KB/s from mds.storage.yandex.net where the same URL gave 700 KB/s on the
 # laptop, because the window closed after one 16 KB read and the server waited for the round trip.
-# 16 KB lifted it to ~22 KB/s while 192 kbps needs 24, so 24 KB for headroom. 32 KB starved the
-# internal heap and LVGL tripped the task watchdog.
-CONFIG_LWIP_TCP_WND_DEFAULT=24576
+# 16 KB lifted it to ~22 KB/s while 192 kbps needs 24; 24 KB was worse (more reconnects), so 20 KB.
+# 32 KB starved the internal heap and LVGL tripped the task watchdog.
+# The Wi-Fi block-ack window was 3 and the dynamic RX pool 6 — esp-adf issue #297 recommends a
+# wide BA window for streaming, and 3 caps the throughput no matter the TCP settings.
+CONFIG_LWIP_TCP_WND_DEFAULT=20480
 
 CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
 
