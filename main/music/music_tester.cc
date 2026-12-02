@@ -636,7 +636,9 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     double resample_pos = 0.0;
     int last_src_rate = 0;
 
-    std::vector<uint8_t> input(16384);
+    // 4 KB reads instead of 16: the server would stall after one big read (measured: 32 KB then
+    // 14 s of silence and a timeout), and smaller chunks keep the receive window moving.
+    std::vector<uint8_t> input(4096);
     std::vector<uint8_t> pending;
     pending.reserve(32768);
     bool id3_checked = false;
