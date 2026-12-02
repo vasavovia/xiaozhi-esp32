@@ -647,10 +647,11 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     // at 192 kbps, so nothing is sent to the speaker until a few seconds are in hand; after that
     // the buffer is kept at this level and only refilled as it drains.
     std::deque<std::vector<uint8_t>> queued;
-    // 6 s: with 4 s the user still heard sub-second dropouts whenever the Yandex connection
-    // hiccuped; the cushion has to outlast a stalled read plus the reconnect.
-    constexpr size_t kStartPackets = 100;  // 6 s of 60 ms frames before the first sound
-    constexpr size_t kKeepPackets = 100;   // and the same cushion while playing
+    // Start fast, keep a deep cushion. Waiting for the full 6 s before the first sound made
+    // every track change a six-second silence; 2 s is enough to start, and the rest fills as
+    // the song plays, so the cushion is there when a read stalls.
+    constexpr size_t kStartPackets = 33;   // 2 s before the first sound
+    constexpr size_t kKeepPackets = 100;   // 6 s cushion while playing
     bool output_started = false;
     bool stream_ended = false;
 

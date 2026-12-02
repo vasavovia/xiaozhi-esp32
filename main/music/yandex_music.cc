@@ -613,9 +613,9 @@ bool YandexMusic::ResolveTrackUrl(const std::string& track_id, std::string& url,
     codec.clear();
     int best_bitrate = -1;
     int best_rank = 100000;
-    // The link to Yandex here runs at about 20 KB/s, while 192 kbps needs 24, so the mp3
-    // variant starves. AAC 64 needs only 8 KB/s and is decoded on the board as well, so it wins
-    // whenever the track has it; mp3 stays the fallback, preferring 192 over 320.
+    // Yandex offers this account only mp3 (192 and 320), no AAC, so the cheapest stream is
+    // 192 kbps = 24 KB/s — exactly what the link delivers, and any dip starves the player.
+    // There is no lower mp3 in the catalogue, so 192 is taken and the jitter buffer carries it.
     const cJSON* variants = cJSON_GetObjectItem(root, "result");
     if (cJSON_IsArray(variants)) {
         const cJSON* item = nullptr;
