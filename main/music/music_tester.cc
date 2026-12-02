@@ -38,9 +38,7 @@ namespace {
 
 constexpr int kOutputRate = ESP_AUDIO_SAMPLE_RATE_24K;
 constexpr int kFrameSamples = kOutputRate * OPUS_FRAME_DURATION_MS / 1000;
-// A stalled stream must be noticed quickly: the jitter buffer holds two seconds, so a 20 s
-// timeout guaranteed a hole in the music. A Range resume follows the stall.
-constexpr int kHttpTimeoutMs = 12000;
+constexpr int kHttpTimeoutMs = 20000;
 
 int16_t ToMono(const int16_t* frame, int channels) {    if (channels <= 1) {
         return frame[0];
@@ -395,7 +393,6 @@ void MusicTester::WorkerTask() {
         std::string error;
         if (client.ResolvePlaylist(playlist, tracks, error)) {
             ESP_LOGI(TAG, "Playlist has %u tracks", static_cast<unsigned>(tracks.size()));
-            int consecutive_skips = 0;
             for (const auto& track : tracks) {
                 if (StopRequested() || AssistantBusy()) {
                     break;
@@ -404,16 +401,8 @@ void MusicTester::WorkerTask() {
                 std::string stream_codec;
                 if (!client.ResolveTrackUrl(track.id, stream_url, stream_codec, error)) {
                     ESP_LOGW(TAG, "Skip %s: %s", track.title.c_str(), error.c_str());
-                    if (++consecutive_skips >= 3) {
-                        vTaskDelay(pdMS_TO_TICKS(5000));
-                        if (consecutive_skips >= 6) {
-                            ESP_LOGW(TAG, "Several lookups failed in a row, giving up on the list");
-                            break;
-                        }
-                    }
                     continue;
                 }
-                consecutive_skips = 0;
                 ESP_LOGI(TAG, "Track: %s", track.title.c_str());
                 StreamOne(stream_url, stream_codec);
             }
@@ -490,7 +479,6 @@ void MusicTester::PlayShuffledLikes(YandexMusic& client) {
         ESP_LOGI(TAG, "Shuffled %u liked tracks", static_cast<unsigned>(ids.size()));
 
         bool interrupted = false;
-        int consecutive_skips = 0;
         for (const auto& id : ids) {
             if (StopRequested() || AssistantBusy()) {
                 interrupted = true;
@@ -508,19 +496,8 @@ void MusicTester::PlayShuffledLikes(YandexMusic& client) {
             std::string stream_codec;
             if (!client.ResolveTrackUrl(id, stream_url, stream_codec, error)) {
                 ESP_LOGW(TAG, "Skip %s: %s", id.c_str(), error.c_str());
-                // With the network down every lookup fails, and hammering 224 ids floods the
-                // log and the socket pool without any chance of a track. Back off, then give up.
-                if (++consecutive_skips >= 3) {
-                    ESP_LOGW(TAG, "Several lookups failed in a row, waiting for the network");
-                    vTaskDelay(pdMS_TO_TICKS(5000));
-                    if (consecutive_skips >= 6) {
-                        interrupted = true;
-                        break;
-                    }
-                }
                 continue;
             }
-            consecutive_skips = 0;
             ESP_LOGI(TAG, "Liked track: %s", title.empty() ? id.c_str() : title.c_str());
             last_played = id;
             StreamOne(stream_url, stream_codec);
@@ -549,59 +526,35 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     }
 
     auto& audio = Application::GetInstance().GetAudioService();
-
-    // Yandex answers byte ranges with 206 Partial Content, so a stalled connection can be
-    // resumed from the last received byte instead of dropping the track a few percent in and
-    // either restarting it or jumping to another song.
-    int64_t received = 0;   // body bytes consumed so far — the resume point
-    size_t skip_bytes = 0;  // dropped when the server ignores Range and rewinds to the start
-    int reconnects = 0;
-    // The link to Yandex stalls for whole seconds, so keep reconnecting for about a minute
-    // before giving the track up: the user hears a pause, not a jump to another song.
-    constexpr int kMaxReconnects = 30;
-    constexpr int kResumeDelayMs = 500;
-    bool resumed_from_start = false;
-
-    auto open_stream = [&](int64_t from) -> std::unique_ptr<Http> {
-        auto client = Board::GetInstance().GetNetwork()->CreateHttp(3);
-        if (!client) {
-            ESP_LOGE(TAG, "No HTTP client");
-            return nullptr;
-        }
-        client->SetTimeout(kHttpTimeoutMs);
-        client->SetHeader("Accept", "audio/mpeg, audio/mp3, application/octet-stream, */*");
-        client->SetHeader("Accept-Encoding", "identity");
-        client->SetHeader("Icy-MetaData", "0");
-        if (from > 0) {
-            client->SetHeader("Range", "bytes=" + std::to_string(from) + "-");
-        }
-        auto opened = client->Open("GET", url);
-        if (!opened) {
-            ESP_LOGE(TAG, "Open failed: %s", opened.error().ToString().c_str());
-            client->Close();
-            return nullptr;
-        }
-        auto status = client->GetStatusCode();
-        if (!status) {
-            ESP_LOGE(TAG, "Status failed: %s", status.error().ToString().c_str());
-            client->Close();
-            return nullptr;
-        }
-        if (*status < 200 || *status >= 300) {
-            ESP_LOGE(TAG, "HTTP status %d", *status);
-            client->Close();
-            return nullptr;
-        }
-        // 200 means the Range header was ignored and the body starts at byte zero.
-        resumed_from_start = from > 0 && *status == 200;
-        ESP_LOGI(TAG, "Streaming, status %d", *status);
-        return client;
-    };
-
-    auto http = open_stream(0);
+    auto http = Board::GetInstance().GetNetwork()->CreateHttp(3);
     if (!http) {
+        ESP_LOGE(TAG, "No HTTP client");
         return;
     }
+
+    http->SetTimeout(kHttpTimeoutMs);
+    http->SetHeader("Accept", "audio/mpeg, audio/mp3, application/octet-stream, */*");
+    http->SetHeader("Accept-Encoding", "identity");
+    http->SetHeader("Icy-MetaData", "0");
+
+    auto opened = http->Open("GET", url);
+    if (!opened) {
+        ESP_LOGE(TAG, "Open failed: %s", opened.error().ToString().c_str());
+        http->Close();
+        return;
+    }
+    auto status = http->GetStatusCode();
+    if (!status) {
+        ESP_LOGE(TAG, "Status failed: %s", status.error().ToString().c_str());
+        http->Close();
+        return;
+    }
+    if (*status < 200 || *status >= 300) {
+        ESP_LOGE(TAG, "HTTP status %d", *status);
+        http->Close();
+        return;
+    }
+    ESP_LOGI(TAG, "Streaming, status %d", *status);
 
     esp_audio_dec_cfg_t dec_cfg = {};
     dec_cfg.type = codec == "aac" ? ESP_AUDIO_TYPE_AAC : ESP_AUDIO_TYPE_MP3;
@@ -636,9 +589,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     double resample_pos = 0.0;
     int last_src_rate = 0;
 
-    // 4 KB reads instead of 16: the server would stall after one big read (measured: 32 KB then
-    // 14 s of silence and a timeout), and smaller chunks keep the receive window moving.
-    std::vector<uint8_t> input(4096);
+    std::vector<uint8_t> input(16384);
     std::vector<uint8_t> pending;
     pending.reserve(32768);
     bool id3_checked = false;
@@ -649,11 +600,8 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     // at 192 kbps, so nothing is sent to the speaker until a few seconds are in hand; after that
     // the buffer is kept at this level and only refilled as it drains.
     std::deque<std::vector<uint8_t>> queued;
-    // Start fast, keep a deep cushion. Waiting for the full 6 s before the first sound made
-    // every track change a six-second silence; 2 s is enough to start, and the rest fills as
-    // the song plays, so the cushion is there when a read stalls.
-    constexpr size_t kStartPackets = 33;   // 2 s before the first sound
-    constexpr size_t kKeepPackets = 100;   // 6 s cushion while playing
+    constexpr size_t kStartPackets = 25;  // 1.5 s of 60 ms frames before the first sound
+    constexpr size_t kKeepPackets = 50;   // 3 s cushion once playing
     bool output_started = false;
     bool stream_ended = false;
 
@@ -705,26 +653,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
 
         auto read = http->Read(reinterpret_cast<char*>(input.data()), input.size());
         if (!read) {
-            ESP_LOGW(TAG, "Read failed: %s", read.error().ToString().c_str());
-            if (received > 0 && reconnects < kMaxReconnects) {
-                reconnects++;
-                http->Close();
-                auto resumed = open_stream(received);
-                if (resumed) {
-                    http = std::move(resumed);
-                    skip_bytes = resumed_from_start ? static_cast<size_t>(received) : 0;
-                    ESP_LOGW(TAG, "Resuming at %lld bytes, attempt %d",
-                             static_cast<long long>(received), reconnects);
-                    continue;
-                }
-                // The server or the link is still down. Hold the track instead of skipping it:
-                // the jitter buffer plays through the pause, and the reconnect lands mid-song.
-                ESP_LOGW(TAG, "Resume failed, attempt %d, retrying in %d ms", reconnects,
-                         kResumeDelayMs);
-                vTaskDelay(pdMS_TO_TICKS(kResumeDelayMs));
-                continue;
-            }
-            ESP_LOGW(TAG, "Giving up on this track after %d attempts", reconnects);
+            ESP_LOGE(TAG, "Read failed: %s", read.error().ToString().c_str());
             stream_ended = true;
             continue;
         }
@@ -733,18 +662,11 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
             stream_ended = true;
             continue;
         }
-        received += *read;
 
         size_t offset = 0;
         size_t length = *read;
 
-        if (skip_bytes > 0) {
-            size_t drop = std::min(skip_bytes, length);
-            offset = drop;
-            skip_bytes -= drop;
-        }
-
-        if (!id3_checked && offset == 0) {
+        if (!id3_checked) {
             if (length >= 10 && std::memcmp(input.data(), "ID3", 3) == 0) {
                 size_t tag_size = ((input[6] & 0x7f) << 21) | ((input[7] & 0x7f) << 14) |
                                   ((input[8] & 0x7f) << 7) | (input[9] & 0x7f);

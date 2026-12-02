@@ -39,10 +39,7 @@
 
 #define OPUS_FRAME_DURATION_MS 60
 #define MAX_ENCODE_TASKS_IN_QUEUE 2
-// Two packets is 120 ms: a single late scheduler tick with LVGL flushing the screen emptied the
-// queue and the speaker fell silent for a fraction of a second, which is the drip the user kept
-// hearing while the network looked healthy. Eight packets give half a second of slack.
-#define MAX_PLAYBACK_TASKS_IN_QUEUE 8
+#define MAX_PLAYBACK_TASKS_IN_QUEUE 2
 // Keep this short: the queue also carries the assistant's reply, and whatever is still inside it
 // when a reply ends is dropped, which was audible as swallowed word endings. Music has its own
 // jitter buffer in StreamOne, so 1.2 s here is enough.
