@@ -589,7 +589,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     double resample_pos = 0.0;
     int last_src_rate = 0;
 
-    std::vector<uint8_t> input(16384);
+    std::vector<uint8_t> input(4096);
     std::vector<uint8_t> pending;
     pending.reserve(32768);
     bool id3_checked = false;
@@ -600,8 +600,8 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     // at 192 kbps, so nothing is sent to the speaker until a few seconds are in hand; after that
     // the buffer is kept at this level and only refilled as it drains.
     std::deque<std::vector<uint8_t>> queued;
-    constexpr size_t kStartPackets = 25;  // 1.5 s of 60 ms frames before the first sound
-    constexpr size_t kKeepPackets = 50;   // 3 s cushion once playing
+    constexpr size_t kStartPackets = 66;  // 4 s of 60 ms frames before the first sound
+    constexpr size_t kKeepPackets = 66;   // 4 s cushion once playing
     bool output_started = false;
     bool stream_ended = false;
 
