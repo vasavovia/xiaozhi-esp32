@@ -1,5 +1,7 @@
 #include "audio_service.h"
 #include <esp_log.h>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
@@ -230,6 +232,42 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
     /* Update the last input time */
     last_input_time_ = std::chrono::steady_clock::now();
     debug_statistics_.input_count++;
+
+    // The codec's PGA is already at its ceiling, so the rest of the microphone level is made up
+    // here, before the wake word and the cloud both see the signal. Clipping is counted rather
+    // than assumed: a gain that never clips and still leaves speech well below full scale is free
+    // headroom, and the level is reported so it can be raised by measurement.
+    {
+        const float factor = std::pow(10.0f, input_gain_db_.load() / 20.0f);
+        for (auto& sample : data) {
+            int32_t scaled = static_cast<int32_t>(sample * factor);
+            if (scaled > 32767 || scaled < -32768) {
+                mic_clipped_++;
+                scaled = scaled > 0 ? 32767 : -32768;
+            }
+            sample = static_cast<int16_t>(scaled);
+            const int32_t magnitude = sample < 0 ? -sample : sample;
+            if (magnitude > mic_peak_) {
+                mic_peak_ = static_cast<int>(magnitude);
+            }
+            mic_sum_ += static_cast<int64_t>(sample) * sample;
+        }
+        mic_samples_ += static_cast<int64_t>(data.size());
+        if (++mic_frames_ >= 200) {  // about two seconds of 10 ms frames
+            const double rms =
+                std::sqrt(static_cast<double>(mic_sum_) / std::max<int64_t>(1, mic_samples_));
+            const float dbfs =
+                rms > 0.0 ? static_cast<float>(20.0 * std::log10(rms / 32768.0)) : -96.0f;
+            last_mic_dbfs_.store(dbfs);
+            ESP_LOGI(TAG, "Mic level: %.0f dBFS, peak %d, clipped %d, gain %.0f dB", dbfs, mic_peak_,
+                     mic_clipped_, input_gain_db_.load());
+            mic_sum_ = 0;
+            mic_samples_ = 0;
+            mic_peak_ = 0;
+            mic_clipped_ = 0;
+            mic_frames_ = 0;
+        }
+    }
 
 #if CONFIG_USE_AUDIO_DEBUGGER
     // 音频调试：发送原始音频数据

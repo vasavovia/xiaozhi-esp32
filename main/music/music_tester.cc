@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -1105,7 +1106,8 @@ esp_err_t PlayHandler(httpd_req_t* req) {
     } else if (!error.empty()) {
         httpd_resp_sendstr(req, ("error: " + error).c_str());
     } else {
-        httpd_resp_sendstr(req, "usage: /play (Моя волна) | /toggle | /status | /vol?value=NN");
+        httpd_resp_sendstr(req,
+                           "usage: /play (Моя волна) | /toggle | /status | /vol?value=NN | /mic?db=NN");
     }
     return ESP_OK;
 }
@@ -1169,6 +1171,30 @@ esp_err_t VolumeHandler(httpd_req_t* req) {
     return ESP_OK;
 }
 
+esp_err_t MicHandler(httpd_req_t* req) {
+    char query[128] = {};
+    char value[16] = {};
+    auto& audio = Application::GetInstance().GetAudioService();
+    if (httpd_req_get_url_query_len(req) + 1 <= sizeof(query) &&
+        httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "db", value, sizeof(value)) == ESP_OK) {
+        float db = static_cast<float>(std::atof(value));
+        if (db < 0.0f) {
+            db = 0.0f;
+        } else if (db > 24.0f) {
+            db = 24.0f;
+        }
+        audio.SetInputGainDb(db);
+        ESP_LOGI(TAG, "Mic gain set to %.0f dB over LAN", db);
+    }
+    char reply[96];
+    snprintf(reply, sizeof(reply), "ok: mic gain %.0f dB, level %.0f dBFS", audio.input_gain_db(),
+             audio.last_mic_dbfs());
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, reply);
+    return ESP_OK;
+}
+
 }  // namespace
 
 namespace {
@@ -1219,7 +1245,13 @@ void StartTokenHttpd() {
     volume.handler = VolumeHandler;
     httpd_register_uri_handler(g_token_server, &volume);
 
-    ESP_LOGI(TAG, "Music HTTP control on port 8080: /play, /toggle, /status, /vol?value=NN");
+    httpd_uri_t mic = {};
+    mic.uri = "/mic";
+    mic.method = HTTP_GET;
+    mic.handler = MicHandler;
+    httpd_register_uri_handler(g_token_server, &mic);
+
+    ESP_LOGI(TAG, "Music HTTP control on port 8080: /play, /toggle, /status, /vol?value=NN, /mic?db=NN");
 }
 
 // lwIP must be up before httpd_start(), so wait for the station to get an address.

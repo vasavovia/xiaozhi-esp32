@@ -154,6 +154,12 @@ public:
     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
     void ResetDecoder();
     void SetModelsList(srmodel_list_t* models_list);
+    // The ES8311 PGA is already at its 42 dB ceiling and the membrane is quiet, so the remaining
+    // level is made up digitally in ReadAudioData. Tunable over LAN (/mic?db=NN) and reported
+    // with the measured level, so the value is chosen from numbers rather than by ear.
+    void SetInputGainDb(float db) { input_gain_db_.store(db); }
+    float input_gain_db() const { return input_gain_db_.load(); }
+    float last_mic_dbfs() const { return last_mic_dbfs_.load(); }
 
 private:
     AudioCodec* codec_ = nullptr;
@@ -206,6 +212,13 @@ private:
 
     bool audio_engine_initialized_ = false;
     bool voice_detected_ = false;
+    std::atomic<float> input_gain_db_{6.0f};
+    std::atomic<float> last_mic_dbfs_{-96.0f};
+    int64_t mic_sum_ = 0;
+    int64_t mic_samples_ = 0;
+    int mic_peak_ = 0;
+    int mic_clipped_ = 0;
+    int mic_frames_ = 0;
 #if CONFIG_USE_DEVICE_AEC
     bool device_aec_enabled_ = true;
 #else
