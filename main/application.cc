@@ -595,6 +595,7 @@ void Application::InitializeProtocol() {
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
         if (GetDeviceState() == kDeviceStateSpeaking) {
+            packet->is_voice = true;
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });

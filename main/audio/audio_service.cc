@@ -27,6 +27,25 @@
 
 #define TAG "AudioService"
 
+// The cloud speech comes out clearly quieter than the music stream on this panel, so lift it
+// here, where the packet is still marked as voice. Peaks are folded down with a soft knee
+// instead of being clipped flat, which would make the loud syllables buzz.
+#define VOICE_GAIN 2.0f      // +6 dB
+#define VOICE_KNEE 24000.0f  // compression starts here
+#define VOICE_CEIL 32767.0f
+
+static void ApplyVoiceGain(std::vector<int16_t>& pcm) {
+    for (auto& sample : pcm) {
+        float value = sample * VOICE_GAIN;
+        float level = std::fabs(value);
+        if (level > VOICE_KNEE) {
+            level = VOICE_KNEE + (VOICE_CEIL - VOICE_KNEE) * std::tanh((level - VOICE_KNEE) /
+                                                                      (VOICE_CEIL - VOICE_KNEE));
+        }
+        sample = static_cast<int16_t>(std::lround(value < 0 ? -level : level));
+    }
+}
+
 AudioService::AudioService() { event_group_ = xEventGroupCreate(); }
 
 AudioService::~AudioService() {
@@ -480,6 +499,9 @@ void AudioService::OpusCodecTask() {
                                                 &actual_output);
                         resampled.resize(actual_output);
                         task.pcm = std::move(resampled);
+                    }
+                    if (packet->is_voice) {
+                        ApplyVoiceGain(task.pcm);
                     }
                     decoded = true;
                 } else {
