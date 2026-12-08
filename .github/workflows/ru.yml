@@ -42,6 +42,16 @@ jobs:
 
       # merged-binary.bin stops before the end of the 8 MB assets partition, so the wake-word
       # models (srmodels.bin sits last in the pack) never reach the device through it.
+      # The bare .elf carries the symbol table: without it a `Guru Meditation` address cannot be
+      # resolved to a function, and the boot panic in this build has to be traced by address.
+      - name: Upload elf
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-elf
+          path: build/*.elf
+          if-no-files-found: warn
+
       - name: Upload assets image
         if: success()
         uses: actions/upload-artifact@v4
@@ -83,3 +93,6 @@ jobs:
           if [ -f out/assets-bin/generated_assets.bin ]; then
             gh release upload "$TAG" --repo "$REPO" --clobber out/assets-bin/generated_assets.bin
           fi
+          for elf in out/firmware-elf/*.elf; do
+            [ -f "$elf" ] && gh release upload "$TAG" --repo "$REPO" --clobber "$elf"
+          done
