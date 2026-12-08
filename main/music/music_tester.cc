@@ -655,7 +655,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     // every track change a six-second silence; 2 s is enough to start, and the rest fills as
     // the song plays, so the cushion is there when a read stalls.
     constexpr size_t kStartPackets = 33;   // 2 s before the first sound
-    constexpr size_t kKeepPackets = 133;   // 8 s cushion while playing
+    constexpr size_t kKeepPackets = 200;   // 12 s cushion; the packets live in PSRAM
     bool output_started = false;
     bool stream_ended = false;
 
