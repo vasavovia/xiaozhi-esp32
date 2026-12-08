@@ -4,10 +4,10 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <memory>
 #include <vector>
 
+#include <esp_heap_caps.h>
 #include <esp_http_server.h>
 #include <esp_log.h>
 #include <esp_netif.h>
@@ -52,6 +52,91 @@ int16_t ToMono(const int16_t* frame, int channels) {    if (channels <= 1) {
     }
     return frame[0];
 }
+
+// Yandex closes a stream that is read only at playback speed: once the cushion is full the TCP
+// window is shut, the server sits idle and drops the connection, and every drop costs a TLS
+// handshake heard as a gap. So the body is consumed as fast as the link gives it and the encoded
+// frames wait in PSRAM, where a minute of audio fits without touching the internal heap that
+// LVGL and the audio pipeline share. When the ring fills, the connection is closed on purpose
+// with tens of seconds still in hand, and reopened once half of it has been played.
+class FrameRing {
+public:
+    bool Allocate(size_t bytes) {
+        data_ = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (data_ == nullptr) {
+            return false;
+        }
+        capacity_ = bytes;
+        return true;
+    }
+
+    void Release() {
+        if (data_ != nullptr) {
+            heap_caps_free(data_);
+            data_ = nullptr;
+        }
+    }
+
+    size_t Free() const { return capacity_ - used_; }
+    size_t Used() const { return used_; }
+    size_t Capacity() const { return capacity_; }
+    size_t Frames() const { return frames_; }
+
+    // Length-prefixed so frames of different sizes share one buffer: two bytes of little-endian
+    // length, then the payload.
+    bool Put(const uint8_t* src, size_t len) {
+        if (len > 0xFFFF || Free() < len + 2) {
+            return false;
+        }
+        const uint8_t header[2] = {static_cast<uint8_t>(len & 0xFF),
+                                   static_cast<uint8_t>((len >> 8) & 0xFF)};
+        CopyIn(header, 2);
+        CopyIn(src, len);
+        used_ += len + 2;
+        frames_++;
+        return true;
+    }
+
+    bool Pop(std::vector<uint8_t>& out) {
+        if (frames_ == 0) {
+            return false;
+        }
+        uint8_t header[2];
+        CopyOut(header, 2);
+        const size_t len = header[0] | (static_cast<size_t>(header[1]) << 8);
+        out.resize(len);
+        CopyOut(out.data(), len);
+        used_ -= len + 2;
+        frames_--;
+        return true;
+    }
+
+private:
+    void CopyIn(const uint8_t* src, size_t len) {
+        const size_t first = std::min(len, capacity_ - head_);
+        std::memcpy(data_ + head_, src, first);
+        if (len > first) {
+            std::memcpy(data_, src + first, len - first);
+        }
+        head_ = (head_ + len) % capacity_;
+    }
+
+    void CopyOut(uint8_t* dst, size_t len) {
+        const size_t first = std::min(len, capacity_ - tail_);
+        std::memcpy(dst, data_ + tail_, first);
+        if (len > first) {
+            std::memcpy(dst + first, data_, len - first);
+        }
+        tail_ = (tail_ + len) % capacity_;
+    }
+
+    uint8_t* data_ = nullptr;
+    size_t capacity_ = 0;
+    size_t head_ = 0;
+    size_t tail_ = 0;
+    size_t used_ = 0;
+    size_t frames_ = 0;
+};
 
 // Music plays only while the assistant is not talking or listening: those states share the
 // decode queue with TTS. Booting states (starting, activating, wifi configuring) are fine.
@@ -646,17 +731,33 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     std::vector<int16_t> pcm(4096 * 4);
     esp_audio_dec_info_t info = {};
 
-    // Jitter buffer: the Yandex stream arrives in bursts and the link is slower than real time
-    // at 192 kbps, so nothing is sent to the speaker until a few seconds are in hand; after that
-    // the buffer is kept at this level and only refilled as it drains.
-    std::deque<std::vector<uint8_t>> queued;
+    // Encoded frames wait in PSRAM, not in the internal heap: the Yandex body is read
+    // continuously, and a minute of Opus fits here while LVGL and the audio pipeline keep the
+    // internal RAM they need.
+    FrameRing ring;
+    for (size_t bytes : {static_cast<size_t>(1536) * 1024, static_cast<size_t>(1024) * 1024,
+                         static_cast<size_t>(512) * 1024}) {
+        if (ring.Allocate(bytes)) {
+            break;
+        }
+    }
+    if (ring.Free() == 0) {
+        ESP_LOGE(TAG, "No PSRAM for the stream ring");
+        esp_opus_enc_close(encoder);
+        esp_audio_dec_close(decoder);
+        http->Close();
+        return;
+    }
+    ESP_LOGI(TAG, "Stream ring: %u KB of PSRAM", static_cast<unsigned>(ring.Free() / 1024));
+
     // Start fast, keep a deep cushion. Waiting for the full 6 s before the first sound made
     // every track change a six-second silence; 2 s is enough to start, and the rest fills as
     // the song plays, so the cushion is there when a read stalls.
     constexpr size_t kStartPackets = 33;   // 2 s before the first sound
-    constexpr size_t kKeepPackets = 66;    // 4 s cushion; reading stays almost continuous
+    constexpr size_t kKeepPackets = 66;    // 4 s cushion; the ring behind it holds much more
     bool output_started = false;
     bool stream_ended = false;
+    std::vector<uint8_t> opus_frame;
 
     audio.ResetDecoder();
 
@@ -679,29 +780,54 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
 
         const size_t target =
             stream_ended ? 1 : (output_started ? kKeepPackets : kStartPackets);
-        if (queued.size() >= target && !queued.empty()) {
-            auto payload = std::move(queued.front());
-            queued.pop_front();
-            auto packet = std::make_unique<AudioStreamPacket>();
-            packet->sample_rate = kOutputRate;
-            packet->frame_duration = OPUS_FRAME_DURATION_MS;
-            packet->payload = std::move(payload);
-            if (!audio.PushPacketToDecodeQueue(std::move(packet), true)) {
-                ESP_LOGW(TAG, "Decode queue full, dropping frame");
-            }
-            if (!output_started && queued.size() + 1 >= kStartPackets) {
-                output_started = true;
-                ESP_LOGI(TAG, "Buffered %u packets, starting playback",
-                         static_cast<unsigned>(queued.size()));
+        if (ring.Frames() >= target) {
+            if (ring.Pop(opus_frame)) {
+                auto packet = std::make_unique<AudioStreamPacket>();
+                packet->sample_rate = kOutputRate;
+                packet->frame_duration = OPUS_FRAME_DURATION_MS;
+                packet->payload = std::move(opus_frame);
+                if (!audio.PushPacketToDecodeQueue(std::move(packet), true)) {
+                    ESP_LOGW(TAG, "Decode queue full, dropping frame");
+                }
+                if (!output_started && ring.Frames() + 1 >= kStartPackets) {
+                    output_started = true;
+                    ESP_LOGI(TAG, "Buffered %u packets, starting playback",
+                             static_cast<unsigned>(ring.Frames()));
+                }
             }
             continue;
         }
         if (stream_ended) {
-            if (queued.empty()) {
+            if (ring.Frames() == 0) {
                 ESP_LOGI(TAG, "Buffer drained");
                 break;
             }
             continue;
+        }
+
+        // The ring is full: close the connection ourselves while a minute of music is still
+        // waiting, instead of letting the server drop an idle one mid-song.
+        if (http && ring.Free() < input.size()) {
+            ESP_LOGI(TAG, "Ring full (%u KB), closing the stream on purpose",
+                     static_cast<unsigned>(ring.Used() / 1024));
+            http->Close();
+            http.reset();
+        }
+        if (!http) {
+            // Wait until a quarter of the ring has been played: the TLS handshake needs a second
+            // and there are tens of seconds of audio left, so it is never heard.
+            if (ring.Used() * 4 > ring.Capacity() * 3) {
+                vTaskDelay(pdMS_TO_TICKS(200));
+                continue;
+            }
+            http = open_stream(received);
+            if (!http) {
+                ESP_LOGW(TAG, "Reopen failed, retrying in %d ms", kResumeDelayMs);
+                vTaskDelay(pdMS_TO_TICKS(kResumeDelayMs));
+                continue;
+            }
+            skip_bytes = resumed_from_start ? static_cast<size_t>(received) : 0;
+            ESP_LOGI(TAG, "Reopened at %lld bytes", static_cast<long long>(received));
         }
 
         auto read = http->Read(reinterpret_cast<char*>(input.data()), input.size());
@@ -825,8 +951,9 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
 
                     if (esp_opus_enc_process(encoder, &in, &enc_out) == ESP_AUDIO_ERR_OK &&
                         enc_out.encoded_bytes > 0) {
-                        queued.emplace_back(opus_buf.begin(),
-                                            opus_buf.begin() + enc_out.encoded_bytes);
+                        if (!ring.Put(opus_buf.data(), enc_out.encoded_bytes)) {
+                            ESP_LOGW(TAG, "Ring full, dropping an encoded frame");
+                        }
                     }
                     mono_fill = 0;
                 }
@@ -847,7 +974,10 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
 
     esp_opus_enc_close(encoder);
     esp_audio_dec_close(decoder);
-    http->Close();
+    if (http) {
+        http->Close();
+    }
+    ring.Release();
 }
 
 
