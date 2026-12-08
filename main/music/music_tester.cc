@@ -38,9 +38,11 @@ namespace {
 
 constexpr int kOutputRate = ESP_AUDIO_SAMPLE_RATE_24K;
 constexpr int kFrameSamples = kOutputRate * OPUS_FRAME_DURATION_MS / 1000;
-// A stalled stream must be noticed quickly: the jitter buffer holds two seconds, so a 20 s
-// timeout guaranteed a hole in the music. A Range resume follows the stall.
-constexpr int kHttpTimeoutMs = 12000;
+// A stalled stream must be noticed inside the buffer, otherwise the buffer runs dry while the
+// read still waits. The Yandex stream stops every ~32 s and needs a reopen: at a 12 s timeout the
+// 8 s cushion was already empty, which is the silence the user heard. 3 s plus the 0.6 s reopen
+// fits inside the buffer.
+constexpr int kHttpTimeoutMs = 3000;
 
 int16_t ToMono(const int16_t* frame, int channels) {    if (channels <= 1) {
         return frame[0];
