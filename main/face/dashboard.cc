@@ -780,9 +780,10 @@ void Tick(lv_timer_t*) {
     SetIconActive(5, !g_ui.last_clock.empty() && g_ui.last_clock != "--:--");
     SetIconActive(6, g_ui.last_volume > 0);
 
-    // the portrait is a short loop of stills cut from the clip; two swaps a second is enough
-    // and each swap costs a 46 KB redraw, which the board feels while decoding music
-    if (g_ui.picture != nullptr && face_frame_count > 1 && (g_ui.tick % 2) == 0) {
+    // the portrait is a short loop of stills cut from the clip. Each swap is a 46 KB redraw, and
+    // at two per second it was stealing time from the audio decoder; one swap every two seconds
+    // keeps the screen alive without starving the music.
+    if (g_ui.picture != nullptr && face_frame_count > 1 && (g_ui.tick % 8) == 0) {
         g_ui.frame_index = (g_ui.frame_index + 1) % face_frame_count;
         lv_image_set_src(g_ui.picture, &face_frames[g_ui.frame_index]);
     }
