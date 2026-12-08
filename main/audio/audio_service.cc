@@ -161,13 +161,16 @@ void AudioService::Start() {
 #endif
 
     /* Start the opus codec task */
+    // Priority 2 was below the output task (4) and every other worker, so under an LVGL flush the
+    // decoder fell behind, the 120 ms playback queue emptied and the speaker went silent. Keep it
+    // above the output task but below capture (8).
     xTaskCreate(
         [](void* arg) {
             AudioService* audio_service = (AudioService*)arg;
             audio_service->OpusCodecTask();
             vTaskDelete(NULL);
         },
-        "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_);
+        "opus_codec", 2048 * 12, this, 6, &opus_codec_task_handle_);
 }
 
 void AudioService::Stop() {
