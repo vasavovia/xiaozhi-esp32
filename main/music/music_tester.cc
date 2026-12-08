@@ -38,11 +38,10 @@ namespace {
 
 constexpr int kOutputRate = ESP_AUDIO_SAMPLE_RATE_24K;
 constexpr int kFrameSamples = kOutputRate * OPUS_FRAME_DURATION_MS / 1000;
-// A stalled stream must be noticed inside the buffer, otherwise the buffer runs dry while the
-// read still waits. The Yandex stream stops every ~32 s and needs a reopen: at a 12 s timeout the
-// 8 s cushion was already empty, which is the silence the user heard. 3 s plus the 0.6 s reopen
-// fits inside the buffer.
-constexpr int kHttpTimeoutMs = 3000;
+// The stream stalls, and a long wait is what empties the buffer. Measured: the larger the cushion,
+// the longer the socket sits unread and the more often the server drops it (15 reconnects at 8 s,
+// 25 at 12 s). So read almost continuously and reopen quickly: 1.5 s to notice, 0.6 s to reopen.
+constexpr int kHttpTimeoutMs = 1500;
 
 int16_t ToMono(const int16_t* frame, int channels) {    if (channels <= 1) {
         return frame[0];
@@ -655,7 +654,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     // every track change a six-second silence; 2 s is enough to start, and the rest fills as
     // the song plays, so the cushion is there when a read stalls.
     constexpr size_t kStartPackets = 33;   // 2 s before the first sound
-    constexpr size_t kKeepPackets = 200;   // 12 s cushion; the packets live in PSRAM
+    constexpr size_t kKeepPackets = 66;    // 4 s cushion; reading stays almost continuous
     bool output_started = false;
     bool stream_ended = false;
 
