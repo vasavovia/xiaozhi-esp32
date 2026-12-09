@@ -1002,6 +1002,16 @@ void PanelReport() {
 
     auto& music = MusicTester::GetInstance();
     ESP_LOGI(PANEL_TAG, "%s|%s", music.Status().c_str(), music.CurrentTitle().c_str());
+
+    // The speech dropouts come with «wrong sequence» on the UDP audio channel, so the link itself
+    // has to be watched: RSSI every 20 s, and the driver's counters on demand (panel: «stats»).
+    static int report_count = 0;
+    if (++report_count % 10 == 0) {
+        wifi_ap_record_t ap = {};
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            ESP_LOGI(PANEL_TAG, "rssi %d dBm, channel %d", ap.rssi, ap.primary);
+        }
+    }
 }
 
 void PanelCommand(const char* text) {
