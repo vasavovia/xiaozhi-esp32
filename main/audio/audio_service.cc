@@ -408,7 +408,37 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
-        codec_->OutputData(task.pcm);
+        // A dropout on the speaker leaves no other trace: the decoder reports no error and the
+        // queues look healthy. So measure it here, at the codec — the gap between the starts of
+        // two frames, how long the write itself takes, and a step between the last sample of the
+        // previous frame and the first of this one, which is heard as a click rather than silence.
+        {
+            static int64_t previous_start_us = 0;
+            static int16_t previous_last_sample = 0;
+            const int64_t now_us = esp_timer_get_time();
+            if (previous_start_us != 0) {
+                const int64_t gap_ms = (now_us - previous_start_us) / 1000;
+                if (gap_ms > 75) {
+                    ESP_LOGW(TAG, "Audio gap: %lld ms between frames", static_cast<long long>(gap_ms));
+                }
+            }
+            previous_start_us = now_us;
+            if (!task.pcm.empty()) {
+                const int step = static_cast<int>(task.pcm.front()) - previous_last_sample;
+                const int magnitude = step < 0 ? -step : step;
+                if (previous_last_sample != 0 && magnitude > 8000) {
+                    ESP_LOGW(TAG, "Click at a frame boundary: step %d (%d -> %d)", step,
+                             previous_last_sample, task.pcm.front());
+                }
+                previous_last_sample = task.pcm.back();
+            }
+            const int64_t write_start_us = esp_timer_get_time();
+            codec_->OutputData(task.pcm);
+            const int64_t write_ms = (esp_timer_get_time() - write_start_us) / 1000;
+            if (write_ms > 45) {
+                ESP_LOGW(TAG, "OutputData took %lld ms", static_cast<long long>(write_ms));
+            }
+        }
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
