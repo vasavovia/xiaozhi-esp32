@@ -726,9 +726,10 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
     // 4 KB reads instead of 16: the server would stall after one big read (measured: 32 KB then
     // 14 s of silence and a timeout), and smaller chunks keep the receive window moving.
     // One read per pushed frame made the socket advance exactly at playback speed — 24 KB/s for a
-    // 192 kbps track — and Yandex closed such a slow reader every 10–15 s. 8 KB per pass is twice
-    // the playback rate, which is enough for the ring to fill ahead of the speaker.
-    std::vector<uint8_t> input(8192);
+    // 192 kbps track — and Yandex closed such a slow reader every 10–15 s. 8 KB per pass was tried
+    // and the build panicked at boot inside lv_draw_dispatch_layer (the internal heap is that
+    // tight), so the read size stays at 4 KB until the reader is a task of its own.
+    std::vector<uint8_t> input(4096);
     std::vector<uint8_t> pending;
     pending.reserve(32768);
     bool id3_checked = false;
