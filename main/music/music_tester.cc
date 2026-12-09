@@ -796,14 +796,16 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
                              static_cast<unsigned>(ring.Frames()));
                 }
             }
-            continue;
-        }
-        if (stream_ended) {
-            if (ring.Frames() == 0) {
-                ESP_LOGI(TAG, "Buffer drained");
-                break;
+            if (stream_ended) {
+                continue;
             }
-            continue;
+            // Fall through to the read instead of looping back. Feeding the player and reading
+            // the body were coupled: one push per pass, so the socket advanced at playback speed
+            // (24 KB/s), Yandex saw a slow reader and closed the stream after 10–15 s — that was
+            // the constant reconnecting. One read per push keeps the ring filling ahead.
+        } else if (stream_ended) {
+            ESP_LOGI(TAG, "Buffer drained");
+            break;
         }
 
         // The ring is full: close the connection ourselves while a minute of music is still
