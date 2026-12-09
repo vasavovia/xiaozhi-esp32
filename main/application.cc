@@ -577,10 +577,18 @@ void Application::InitializeProtocol() {
 
     display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
 
-    if (ota_->HasMqttConfig()) {
-        protocol_ = std::make_unique<MqttProtocol>();
-    } else if (ota_->HasWebsocketConfig()) {
+    // The MQTT session carries the assistant's speech over a UDP channel, and the path to
+    // api.tenclass.net loses ~14 % of its datagrams in the evening (47 wrong-sequence warnings
+    // in 25 s, 63 frame gaps of 76–286 ms), which no amount of local buffering can repair. The
+    // websocket session carries the same audio over TCP, where a lost packet is retransmitted;
+    // the 360 ms prefill in the output task absorbs the added latency. MQTT stays as a fallback
+    // for the case when the OTA config has no websocket section.
+    if (ota_->HasWebsocketConfig()) {
         protocol_ = std::make_unique<WebsocketProtocol>();
+        ESP_LOGI(TAG, "Using the websocket session: audio over TCP");
+    } else if (ota_->HasMqttConfig()) {
+        protocol_ = std::make_unique<MqttProtocol>();
+        ESP_LOGI(TAG, "Using the MQTT session: audio over UDP");
     } else {
         ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
         protocol_ = std::make_unique<MqttProtocol>();
