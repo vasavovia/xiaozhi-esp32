@@ -2,6 +2,7 @@
 #include <esp_log.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
@@ -384,12 +385,29 @@ void AudioService::AudioInputTask() {
 }
 
 void AudioService::AudioOutputTask() {
+    // The cloud streams speech at real time over a link whose round trip is ~245 ms, so the next
+    // packet regularly arrives after the queue has already emptied — heard as 80–150 ms holes and
+    // a click when the DMA runs dry. Hold the first few frames of every new stream before starting
+    // to write, so the jitter has something to eat. The wait is once per generation, not per frame.
+    constexpr size_t kPrefillPackets = 6;  // 360 ms
+    constexpr auto kPrefillWait = std::chrono::milliseconds(300);
+    uint32_t prefilled_generation = UINT32_MAX;
+
     while (true) {
         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
         audio_queue_cv_.wait(
             lock, [this]() { return !audio_playback_queue_.empty() || service_stopped_.load(); });
         if (service_stopped_.load()) {
             break;
+        }
+
+        if (prefilled_generation != playback_generation_) {
+            const auto deadline = std::chrono::steady_clock::now() + kPrefillWait;
+            while (audio_playback_queue_.size() < kPrefillPackets && !service_stopped_.load() &&
+                   std::chrono::steady_clock::now() < deadline) {
+                audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(20));
+            }
+            prefilled_generation = playback_generation_;
         }
 
         auto task = std::move(audio_playback_queue_.front());
@@ -435,7 +453,7 @@ void AudioService::AudioOutputTask() {
             const int64_t write_start_us = esp_timer_get_time();
             codec_->OutputData(task.pcm);
             const int64_t write_ms = (esp_timer_get_time() - write_start_us) / 1000;
-            if (write_ms > 45) {
+            if (write_ms > 70) {
                 ESP_LOGW(TAG, "OutputData took %lld ms", static_cast<long long>(write_ms));
             }
         }
