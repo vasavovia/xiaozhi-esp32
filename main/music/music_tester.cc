@@ -725,25 +725,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
 
     // 4 KB reads instead of 16: the server would stall after one big read (measured: 32 KB then
     // 14 s of silence and a timeout), and smaller chunks keep the receive window moving.
-    // One 4 KB read per pushed frame advanced the socket exactly at the bitrate of the track
-    // (24 KB/s), and Yandex closes a connection that is read that slowly — the reader then sees
-    // 16–300 KB and a premature close, over and over. The block is read in PSRAM so 12 KB costs
-    // nothing that LVGL needs, and one pass now pulls four times the playback rate; the ring
-    // fills ahead of the speaker and the server sees an ordinary client.
-    constexpr size_t kInputPref = 12288;
-    uint8_t* input = static_cast<uint8_t*>(heap_caps_malloc(kInputPref, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    size_t input_size = kInputPref;
-    if (input == nullptr) {
-        input_size = 4096;
-        input = static_cast<uint8_t*>(heap_caps_malloc(input_size, MALLOC_CAP_8BIT));
-    }
-    if (input == nullptr) {
-        ESP_LOGE(TAG, "No buffer for the stream");
-        esp_opus_enc_close(encoder);
-        esp_audio_dec_close(decoder);
-        http->Close();
-        return;
-    }
+    std::vector<uint8_t> input(4096);
     std::vector<uint8_t> pending;
     pending.reserve(32768);
     bool id3_checked = false;
@@ -765,7 +747,6 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
         esp_opus_enc_close(encoder);
         esp_audio_dec_close(decoder);
         http->Close();
-        heap_caps_free(input);
         return;
     }
     ESP_LOGI(TAG, "Stream ring: %u KB of PSRAM", static_cast<unsigned>(ring.Free() / 1024));
@@ -829,7 +810,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
 
         // The ring is full: close the connection ourselves while a minute of music is still
         // waiting, instead of letting the server drop an idle one mid-song.
-        if (http && ring.Free() < input_size) {
+        if (http && ring.Free() < input.size()) {
             ESP_LOGI(TAG, "Ring full (%u KB), closing the stream on purpose",
                      static_cast<unsigned>(ring.Used() / 1024));
             http->Close();
@@ -852,7 +833,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
             ESP_LOGI(TAG, "Reopened at %lld bytes", static_cast<long long>(received));
         }
 
-        auto read = http->Read(reinterpret_cast<char*>(input), input_size);
+        auto read = http->Read(reinterpret_cast<char*>(input.data()), input.size());
         if (!read) {
             ESP_LOGW(TAG, "Read failed: %s", read.error().ToString().c_str());
             if (received > 0 && reconnects < kMaxReconnects) {
@@ -894,7 +875,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
         }
 
         if (!id3_checked && offset == 0) {
-            if (length >= 10 && std::memcmp(input, "ID3", 3) == 0) {
+            if (length >= 10 && std::memcmp(input.data(), "ID3", 3) == 0) {
                 size_t tag_size = ((input[6] & 0x7f) << 21) | ((input[7] & 0x7f) << 14) |
                                   ((input[8] & 0x7f) << 7) | (input[9] & 0x7f);
                 size_t total = 10 + tag_size;
@@ -904,7 +885,7 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
             id3_checked = true;
         }
 
-        pending.insert(pending.end(), input + offset, input + length);
+        pending.insert(pending.end(), input.begin() + offset, input.begin() + length);
 
         size_t consumed_total = 0;
         while (consumed_total < pending.size()) {
@@ -1000,7 +981,6 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
         http->Close();
     }
     ring.Release();
-    heap_caps_free(input);
 }
 
 

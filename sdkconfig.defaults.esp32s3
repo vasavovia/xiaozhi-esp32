@@ -23,7 +23,7 @@ CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=y
 # lv_draw_dispatch_layer (resolved from the .elf), which is a null draw task from a failed
 # allocation, not a logic bug. DYNAMIC_RX/TX and the mailboxes were the heaviest consumers.
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
-CONFIG_LWIP_TCP_WND_DEFAULT=40960
+CONFIG_LWIP_TCP_WND_DEFAULT=20480
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
 CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=32
