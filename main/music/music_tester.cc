@@ -992,8 +992,13 @@ namespace {
 void PanelReport() {
     // The firmware turns modem sleep back on after every connect, and with it the cloud's audio
     // packets arrive out of sequence («Received audio packet with wrong sequence»), which is
-    // heard as swallowed word endings. Re-assert it with every report; it is a cheap call.
-    esp_wifi_set_ps(WIFI_PS_NONE);
+    // heard as swallowed word endings. Ask first and only touch the radio when sleep is really
+    // on: setting it to the value it already has, every two seconds, was itself a source of
+    // dropped frames.
+    wifi_ps_type_t ps_type = WIFI_PS_MIN_MODEM;
+    if (esp_wifi_get_ps(&ps_type) != ESP_OK || ps_type != WIFI_PS_NONE) {
+        esp_wifi_set_ps(WIFI_PS_NONE);
+    }
 
     auto& music = MusicTester::GetInstance();
     ESP_LOGI(PANEL_TAG, "%s|%s", music.Status().c_str(), music.CurrentTitle().c_str());
