@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -796,16 +795,14 @@ void MusicTester::StreamOne(const std::string& url, const std::string& codec) {
                              static_cast<unsigned>(ring.Frames()));
                 }
             }
-            if (stream_ended) {
-                continue;
+            continue;
+        }
+        if (stream_ended) {
+            if (ring.Frames() == 0) {
+                ESP_LOGI(TAG, "Buffer drained");
+                break;
             }
-            // Fall through to the read instead of looping back. Feeding the player and reading
-            // the body were coupled: one push per pass, so the socket advanced at playback speed
-            // (24 KB/s), Yandex saw a slow reader and closed the stream after 10–15 s — that was
-            // the constant reconnecting. One read per push keeps the ring filling ahead.
-        } else if (stream_ended) {
-            ESP_LOGI(TAG, "Buffer drained");
-            break;
+            continue;
         }
 
         // The ring is full: close the connection ourselves while a minute of music is still
@@ -993,25 +990,12 @@ namespace {
 
 void PanelReport() {
     // The firmware turns modem sleep back on after every connect, and with it the cloud's audio
-    // packets arrive out of sequence and Yandex drops the stream, which is heard as swallowed
-    // word endings and constant music dropouts. The driver's own report cannot be trusted here:
-    // asking esp_wifi_get_ps and skipping the call when it answers «none» stopped the hammer
-    // that kept the radio awake, and the losses came back the same evening. Re-assert it every
-    // report; it is a cheap call.
+    // packets arrive out of sequence («Received audio packet with wrong sequence»), which is
+    // heard as swallowed word endings. Re-assert it with every report; it is a cheap call.
     esp_wifi_set_ps(WIFI_PS_NONE);
 
     auto& music = MusicTester::GetInstance();
     ESP_LOGI(PANEL_TAG, "%s|%s", music.Status().c_str(), music.CurrentTitle().c_str());
-
-    // The speech dropouts come with «wrong sequence» on the UDP audio channel, so the link itself
-    // has to be watched: RSSI every 20 s, and the driver's counters on demand (panel: «stats»).
-    static int report_count = 0;
-    if (++report_count % 10 == 0) {
-        wifi_ap_record_t ap = {};
-        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-            ESP_LOGI(PANEL_TAG, "rssi %d dBm, channel %d", ap.rssi, ap.primary);
-        }
-    }
 }
 
 void PanelCommand(const char* text) {
@@ -1121,8 +1105,7 @@ esp_err_t PlayHandler(httpd_req_t* req) {
     } else if (!error.empty()) {
         httpd_resp_sendstr(req, ("error: " + error).c_str());
     } else {
-        httpd_resp_sendstr(req,
-                           "usage: /play (Моя волна) | /toggle | /status | /vol?value=NN | /mic?db=NN");
+        httpd_resp_sendstr(req, "usage: /play (Моя волна) | /toggle | /status | /vol?value=NN");
     }
     return ESP_OK;
 }
@@ -1186,30 +1169,6 @@ esp_err_t VolumeHandler(httpd_req_t* req) {
     return ESP_OK;
 }
 
-esp_err_t MicHandler(httpd_req_t* req) {
-    char query[128] = {};
-    char value[16] = {};
-    auto& audio = Application::GetInstance().GetAudioService();
-    if (httpd_req_get_url_query_len(req) + 1 <= sizeof(query) &&
-        httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
-        httpd_query_key_value(query, "db", value, sizeof(value)) == ESP_OK) {
-        float db = static_cast<float>(std::atof(value));
-        if (db < 0.0f) {
-            db = 0.0f;
-        } else if (db > 24.0f) {
-            db = 24.0f;
-        }
-        audio.SetInputGainDb(db);
-        ESP_LOGI(TAG, "Mic gain set to %.0f dB over LAN", db);
-    }
-    char reply[96];
-    snprintf(reply, sizeof(reply), "ok: mic gain %.0f dB, level %.0f dBFS", audio.input_gain_db(),
-             audio.last_mic_dbfs());
-    httpd_resp_set_type(req, "text/plain");
-    httpd_resp_sendstr(req, reply);
-    return ESP_OK;
-}
-
 }  // namespace
 
 namespace {
@@ -1260,13 +1219,7 @@ void StartTokenHttpd() {
     volume.handler = VolumeHandler;
     httpd_register_uri_handler(g_token_server, &volume);
 
-    httpd_uri_t mic = {};
-    mic.uri = "/mic";
-    mic.method = HTTP_GET;
-    mic.handler = MicHandler;
-    httpd_register_uri_handler(g_token_server, &mic);
-
-    ESP_LOGI(TAG, "Music HTTP control on port 8080: /play, /toggle, /status, /vol?value=NN, /mic?db=NN");
+    ESP_LOGI(TAG, "Music HTTP control on port 8080: /play, /toggle, /status, /vol?value=NN");
 }
 
 // lwIP must be up before httpd_start(), so wait for the station to get an address.

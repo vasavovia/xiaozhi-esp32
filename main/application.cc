@@ -579,7 +579,6 @@ void Application::InitializeProtocol() {
 
     if (ota_->HasMqttConfig()) {
         protocol_ = std::make_unique<MqttProtocol>();
-        ESP_LOGI(TAG, "Using the MQTT session: audio over UDP");
     } else if (ota_->HasWebsocketConfig()) {
         protocol_ = std::make_unique<WebsocketProtocol>();
     } else {
@@ -596,7 +595,6 @@ void Application::InitializeProtocol() {
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
         if (GetDeviceState() == kDeviceStateSpeaking) {
-            packet->is_voice = true;
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });

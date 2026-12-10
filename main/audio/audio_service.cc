@@ -1,8 +1,5 @@
 #include "audio_service.h"
 #include <esp_log.h>
-#include <algorithm>
-#include <cmath>
-#include <cstdint>
 #include <cstring>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
@@ -27,25 +24,6 @@
 #endif
 
 #define TAG "AudioService"
-
-// The cloud speech comes out clearly quieter than the music stream on this panel, so lift it
-// here, where the packet is still marked as voice. Peaks are folded down with a soft knee
-// instead of being clipped flat, which would make the loud syllables buzz.
-#define VOICE_GAIN 2.0f      // +6 dB
-#define VOICE_KNEE 24000.0f  // compression starts here
-#define VOICE_CEIL 32767.0f
-
-static void ApplyVoiceGain(std::vector<int16_t>& pcm) {
-    for (auto& sample : pcm) {
-        float value = sample * VOICE_GAIN;
-        float level = std::fabs(value);
-        if (level > VOICE_KNEE) {
-            level = VOICE_KNEE + (VOICE_CEIL - VOICE_KNEE) * std::tanh((level - VOICE_KNEE) /
-                                                                      (VOICE_CEIL - VOICE_KNEE));
-        }
-        sample = static_cast<int16_t>(std::lround(value < 0 ? -level : level));
-    }
-}
 
 AudioService::AudioService() { event_group_ = xEventGroupCreate(); }
 
@@ -253,42 +231,6 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
     last_input_time_ = std::chrono::steady_clock::now();
     debug_statistics_.input_count++;
 
-    // The codec's PGA is already at its ceiling, so the rest of the microphone level is made up
-    // here, before the wake word and the cloud both see the signal. Clipping is counted rather
-    // than assumed: a gain that never clips and still leaves speech well below full scale is free
-    // headroom, and the level is reported so it can be raised by measurement.
-    {
-        const float factor = std::pow(10.0f, input_gain_db_.load() / 20.0f);
-        for (auto& sample : data) {
-            int32_t scaled = static_cast<int32_t>(sample * factor);
-            if (scaled > 32767 || scaled < -32768) {
-                mic_clipped_++;
-                scaled = scaled > 0 ? 32767 : -32768;
-            }
-            sample = static_cast<int16_t>(scaled);
-            const int32_t magnitude = sample < 0 ? -sample : sample;
-            if (magnitude > mic_peak_) {
-                mic_peak_ = static_cast<int>(magnitude);
-            }
-            mic_sum_ += static_cast<int64_t>(sample) * sample;
-        }
-        mic_samples_ += static_cast<int64_t>(data.size());
-        if (++mic_frames_ >= 200) {  // about two seconds of 10 ms frames
-            const double rms =
-                std::sqrt(static_cast<double>(mic_sum_) / std::max<int64_t>(1, mic_samples_));
-            const float dbfs =
-                rms > 0.0 ? static_cast<float>(20.0 * std::log10(rms / 32768.0)) : -96.0f;
-            last_mic_dbfs_.store(dbfs);
-            ESP_LOGI(TAG, "Mic level: %.0f dBFS, peak %d, clipped %d, gain %.0f dB", dbfs, mic_peak_,
-                     mic_clipped_, input_gain_db_.load());
-            mic_sum_ = 0;
-            mic_samples_ = 0;
-            mic_peak_ = 0;
-            mic_clipped_ = 0;
-            mic_frames_ = 0;
-        }
-    }
-
 #if CONFIG_USE_AUDIO_DEBUGGER
     // 音频调试：发送原始音频数据
     if (audio_debugger_ == nullptr) {
@@ -385,29 +327,12 @@ void AudioService::AudioInputTask() {
 }
 
 void AudioService::AudioOutputTask() {
-    // The cloud streams speech at real time over a link whose round trip is ~245 ms, so the next
-    // packet regularly arrives after the queue has already emptied — heard as 80–150 ms holes and
-    // a click when the DMA runs dry. Hold the first few frames of every new stream before starting
-    // to write, so the jitter has something to eat. The wait is once per generation, not per frame.
-    constexpr size_t kPrefillPackets = 6;  // 360 ms
-    constexpr auto kPrefillWait = std::chrono::milliseconds(300);
-    uint32_t prefilled_generation = UINT32_MAX;
-
     while (true) {
         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
         audio_queue_cv_.wait(
             lock, [this]() { return !audio_playback_queue_.empty() || service_stopped_.load(); });
         if (service_stopped_.load()) {
             break;
-        }
-
-        if (prefilled_generation != playback_generation_) {
-            const auto deadline = std::chrono::steady_clock::now() + kPrefillWait;
-            while (audio_playback_queue_.size() < kPrefillPackets && !service_stopped_.load() &&
-                   std::chrono::steady_clock::now() < deadline) {
-                audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(20));
-            }
-            prefilled_generation = playback_generation_;
         }
 
         auto task = std::move(audio_playback_queue_.front());
@@ -426,37 +351,7 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
-        // A dropout on the speaker leaves no other trace: the decoder reports no error and the
-        // queues look healthy. So measure it here, at the codec — the gap between the starts of
-        // two frames, how long the write itself takes, and a step between the last sample of the
-        // previous frame and the first of this one, which is heard as a click rather than silence.
-        {
-            static int64_t previous_start_us = 0;
-            static int16_t previous_last_sample = 0;
-            const int64_t now_us = esp_timer_get_time();
-            if (previous_start_us != 0) {
-                const int64_t gap_ms = (now_us - previous_start_us) / 1000;
-                if (gap_ms > 75) {
-                    ESP_LOGW(TAG, "Audio gap: %lld ms between frames", static_cast<long long>(gap_ms));
-                }
-            }
-            previous_start_us = now_us;
-            if (!task.pcm.empty()) {
-                const int step = static_cast<int>(task.pcm.front()) - previous_last_sample;
-                const int magnitude = step < 0 ? -step : step;
-                if (previous_last_sample != 0 && magnitude > 8000) {
-                    ESP_LOGW(TAG, "Click at a frame boundary: step %d (%d -> %d)", step,
-                             previous_last_sample, task.pcm.front());
-                }
-                previous_last_sample = task.pcm.back();
-            }
-            const int64_t write_start_us = esp_timer_get_time();
-            codec_->OutputData(task.pcm);
-            const int64_t write_ms = (esp_timer_get_time() - write_start_us) / 1000;
-            if (write_ms > 70) {
-                ESP_LOGW(TAG, "OutputData took %lld ms", static_cast<long long>(write_ms));
-            }
-        }
+        codec_->OutputData(task.pcm);
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
@@ -547,9 +442,6 @@ void AudioService::OpusCodecTask() {
                                                 &actual_output);
                         resampled.resize(actual_output);
                         task.pcm = std::move(resampled);
-                    }
-                    if (packet->is_voice) {
-                        ApplyVoiceGain(task.pcm);
                     }
                     decoded = true;
                 } else {
